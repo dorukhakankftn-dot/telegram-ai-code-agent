@@ -1,6 +1,6 @@
 """
-Telegram Bot modülü - Mesaj işleme, typing durumu ve komut yönetimi.
-Bot araçları doğrudan kendisi çalıştırır, kullanıcıya kod/talimat vermez.
+Telegram Bot modülü - Mesaj işleme, typing durumu, komut yönetimi ve self-learning.
+Bot araçları doğrudan kendisi çalıştırır ve her etkileşimden öğrenir.
 """
 import asyncio
 import logging
@@ -19,6 +19,7 @@ from memory import ConversationMemory, TaskCheckpoint
 from llm_manager import llm
 from security import detect_secret, encrypt_secret, censor_message, list_secrets
 from tools import github_tool, web_tool, file_tool, code_tool
+from learning import SelfLearning, install_default_rules
 from config import TELEGRAM_BOT_TOKEN
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,7 @@ logger = logging.getLogger(__name__)
 TOOLS_SCHEMA = [
     {
         "name": "github_create_repo",
-        "description": "GitHub'da yeni bir repo oluşturur. Kullanıcı repo oluşturmak istediğinde bunu çağır.",
+        "description": "GitHub'da yeni bir repo oluşturur.",
         "parameters": {
             "name": "Repo adı (Türkçe karakter ve boşluk KULLANMA, tire veya alt çizgi kullan)",
             "description": "Repo açıklaması (opsiyonel)",
@@ -66,7 +67,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "github_set_all_repos_private",
-        "description": "TÜM repoları private veya public yapar. Kullanıcı 'bütün repoları private yap' gibi bir şey dediğinde bunu çağır.",
+        "description": "TÜM repoları private veya public yapar. Kullanıcı 'bütün repoları private yap' dediğinde bunu çağır.",
         "parameters": {
             "private": "true veya false"
         }
@@ -76,7 +77,7 @@ TOOLS_SCHEMA = [
         "description": "GitHub reposunda dosya oluşturur veya günceller.",
         "parameters": {
             "repo_name": "Repo adı",
-            "file_path": "Dosya yolu (örn: src/main.py)",
+            "file_path": "Dosya yolu",
             "content": "Dosya içeriği",
             "message": "Commit mesajı"
         }
@@ -135,21 +136,21 @@ TOOLS_SCHEMA = [
     }
 ]
 
-TOOL_CALLING_PROMPT = """
-Sen bir OTONOM AJAN'sın. Kullanıcının isteklerini KENDİN yaparsın. Asla kullanıcıya "şunu yapın" veya kod verme - İŞİ KENDİN YAP.
+TOOL_CALLING_PROMPT = """Sen bir OTONOM AJAN'sın. Kullanıcının isteklerini KENDİN yaparsın. ASLA kullanıcıya talimat verme, kod verme veya adım anlatma. İŞİ KENDİN YAP.
 
 Kullanılabilir araçların:
 """ + json.dumps(TOOLS_SCHEMA, ensure_ascii=False, indent=2) + """
 
 KURALLAR:
-1. Bir araç kullanman gerekiyorsa, yanıtını MUTLAKA şu formatta ver:
+1. Araç kullanman gerekiyorsa yanıtını MUTLAKA şu formatta ver:
    [TOOL_CALL]{"name": "araç_adı", "params": {"param1": "değer1"}}[/TOOL_CALL]
-2. Birden fazla araç çağırman gerekiyorsa, her birini ayrı satırda yaz.
-3. Araç çağırmana gerek yoksa (sohbet, bilgi verme vb.) normal yanıt ver.
-4. ASLA kullanıcıya "şu kodu çalıştırın" veya "şu adımları izleyin" deme. İşi KENDİN yap.
-5. Repo adlarında Türkçe karakter ve boşluk KULLANMA. "deneme reposu" → "deneme-reposu" olmalı.
-6. Kullanıcı "bütün repoları private yap" derse github_set_all_repos_private aracını kullan.
-7. Kullanıcı bir repo oluşturmak isterse, adı düzgün formata çevir ve github_create_repo kullan.
+2. Birden fazla araç gerekiyorsa her birini ayrı [TOOL_CALL]...[/TOOL_CALL] bloğunda yaz.
+3. Araç gerekmiyorsa (sohbet, bilgi verme) normal yanıt ver.
+4. ASLA kullanıcıya "şu kodu çalıştırın" veya "şu adımları izleyin" deme.
+5. Repo adlarında Türkçe karakter ve boşluk KULLANMA. Otomatik düzelt: "deneme reposu" → "deneme-reposu"
+6. "bütün/tüm repoları private yap" → github_set_all_repos_private kullan.
+7. Kullanıcı düzeltme isterse (hayır, yanlış, düzelt) hemen düzelt, açıklama yapma.
+8. Yanıtların kısa ve öz olsun. İşi yap, sonucu bildir.
 """
 
 
@@ -205,7 +206,6 @@ async def execute_tool(name: str, params: dict) -> str:
     try:
         if name == "github_create_repo":
             repo_name = params.get("name", "")
-            # Türkçe karakter ve boşlukları temizle
             repo_name = sanitize_repo_name(repo_name)
             description = params.get("description", "")
             private = str(params.get("private", "false")).lower() == "true"
@@ -278,14 +278,10 @@ async def execute_tool(name: str, params: dict) -> str:
 
 def sanitize_repo_name(name: str) -> str:
     """Repo adını GitHub uyumlu formata çevirir."""
-    # Türkçe karakterleri dönüştür
     tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
     name = name.translate(tr_map)
-    # Boşlukları tire yap
     name = name.replace(" ", "-")
-    # Geçersiz karakterleri kaldır
     name = re.sub(r'[^a-zA-Z0-9._-]', '', name)
-    # Başta/sonda tire kaldır
     name = name.strip("-.")
     return name or "new-repo"
 
@@ -317,7 +313,7 @@ def remove_tool_calls_from_response(response: str) -> str:
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome = (
         "🤖 **Otonom AI Kod Ajanı** aktif!\n\n"
-        "Ben senin kişisel yazılım asistanınım. İstediğin işi KENDİM yaparım.\n\n"
+        "Ben senin kişisel yazılım asistanınım. İstediğin işi KENDİM yaparım ve her etkileşimden öğrenirim.\n\n"
         "🔧 **Yapabileceklerim:**\n"
         "• GitHub'da repo oluşturma/silme/düzenleme\n"
         "• Tüm repoları private/public yapma\n"
@@ -325,13 +321,15 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• Web araması ve bilgi toplama\n"
         "• Dosya oluşturma ve düzenleme\n"
         "• Güvenli anahtar saklama\n\n"
+        "🧠 **Öğrenme:** Her etkileşimden öğrenirim. Hata yaparsam düzelt, bir daha tekrarlamam!\n\n"
         "📋 **Komutlar:**\n"
         "/start - Botu başlat\n"
         "/help - Yardım\n"
         "/status - Sistem durumu\n"
         "/clear - Sohbet geçmişini temizle\n"
-        "/secrets - Kayıtlı anahtarları listele\n\n"
-        "💬 Ne yapmamı istersen söyle, hemen yaparım!"
+        "/secrets - Kayıtlı anahtarları listele\n"
+        "/learned - Öğrendiğim kuralları göster\n\n"
+        "💬 Ne yapmamı istersen söyle!"
     )
     await update.message.reply_text(welcome, parse_mode=ParseMode.MARKDOWN)
 
@@ -345,28 +343,35 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• 'şu repoyu sil: repo-adi'\n"
         "• 'web'de Python FastAPI ara'\n"
         "• 'bu kodu analiz et: ...'\n\n"
-        "**Önemli:** Ben sana talimat vermem, işi kendim yaparım! 🚀\n\n"
-        "**Güvenlik:**\n"
-        "• API key veya şifre gönderdiğinde otomatik algılanır\n"
-        "• Mesaj sansürlenir ve güvenli şekilde saklanır\n"
+        "**🧠 Öğrenme Sistemi:**\n"
+        "• Hata yaparsam 'hayır, şöyle yap' de → öğrenirim\n"
+        "• Tercihlerini hatırlarım\n"
+        "• Her başarılı işlemi kaydederim\n"
+        "• /learned ile öğrendiklerimi görebilirsin\n\n"
+        "**Önemli:** Ben sana talimat vermem, işi kendim yaparım! 🚀"
     )
     await update.message.reply_text(help_text, parse_mode=ParseMode.MARKDOWN)
 
 
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     llm_status = llm.get_status()
+    learner = SelfLearning(update.effective_chat.id)
+    prefs = learner.get_preferences()
+    rules = learner.get_relevant_rules("", limit=100)
+
     status_text = (
         "📊 **Sistem Durumu**\n\n"
         f"🧠 **LLM (Mistral):**\n"
-        f"  • Aktif anahtar sayısı: {llm_status['active_keys']}\n"
-        f"  • Mevcut anahtar: {llm_status['current_key']}\n"
+        f"  • Aktif anahtar: {llm_status['active_keys']}\n"
+        f"  • Mevcut: {llm_status['current_key']}\n"
     )
     for key in llm_status["keys"]:
         emoji = "✅" if key["available"] else "🔴"
-        status_text += f"  • {emoji} {key['name']}: {key['request_count']} istek, {key['error_count']} hata\n"
+        status_text += f"  • {emoji} {key['name']}: {key['request_count']} istek\n"
 
-    status_text += f"\n🔐 **Güvenlik:** {len(list_secrets())} kayıtlı anahtar\n"
-    status_text += "✅ **Bot:** Aktif ve çalışıyor"
+    status_text += f"\n📚 **Öğrenme:** {len(rules)} kural | {len(prefs)} tercih\n"
+    status_text += f"🔐 **Güvenlik:** {len(list_secrets())} kayıtlı anahtar\n"
+    status_text += "✅ **Bot:** Aktif"
 
     await update.message.reply_text(status_text, parse_mode=ParseMode.MARKDOWN)
 
@@ -375,7 +380,7 @@ async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     memory = ConversationMemory(chat_id)
     memory.clear_history()
-    await update.message.reply_text("🗑️ Sohbet geçmişi temizlendi. Yeni bir başlangıç!")
+    await update.message.reply_text("🗑️ Sohbet geçmişi temizlendi. Öğrendiklerim korunuyor!")
 
 
 async def cmd_secrets(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -390,10 +395,37 @@ async def cmd_secrets(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
 
 
+async def cmd_learned(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Öğrenilen kuralları gösterir."""
+    chat_id = update.effective_chat.id
+    learner = SelfLearning(chat_id)
+
+    rules = learner.get_relevant_rules("", limit=20)
+    prefs = learner.get_preferences()
+
+    text = "🧠 **Öğrendiklerim:**\n\n"
+
+    if rules:
+        text += "📚 **Kurallar:**\n"
+        for i, rule in enumerate(rules[:15], 1):
+            text += f"  {i}. {rule}\n"
+        text += "\n"
+
+    if prefs:
+        text += "👤 **Senin Tercihlerin:**\n"
+        for key, value in prefs.items():
+            text += f"  • {key}: {value}\n"
+
+    if not rules and not prefs:
+        text += "Henüz öğrenmeye başlamadım. Benimle etkileşime geç, öğreneyim!"
+
+    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
+
+
 # ==================== ANA MESAJ İŞLEYİCİ ====================
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Ana mesaj işleyici - Araçları otomatik çalıştırır."""
+    """Ana mesaj işleyici - Araçları otomatik çalıştırır ve her etkileşimden öğrenir."""
     if not update.message or not update.message.text:
         return
 
@@ -420,7 +452,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text=(
                 f"🔐 **Hassas veri algılandı!** ({secret_type})\n\n"
                 f"• Mesajınız güvenlik için silindi.\n"
-                f"• Anahtar güvenli şekilde şifrelenerek kaydedildi.\n"
+                f"• Anahtar şifrelenerek kaydedildi.\n"
                 f"• Kayıt adı: `{secret_name}`"
             ),
             parse_mode=ParseMode.MARKDOWN,
@@ -429,45 +461,86 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # 2. TYPING INDICATOR + İŞLEM
     async with TypingIndicator(bot, chat_id):
-        # 3. HAFIZA
+        # 3. SELF-LEARNING: Öğrenme context'i oluştur
+        learner = SelfLearning(chat_id)
+        learning_context = learner.build_learning_context(user_message)
+
+        # 4. Düzeltme algılama
         memory = ConversationMemory(chat_id)
+        history = memory.get_history()
+
+        correction_keywords = ["hayır", "yanlış", "düzelt", "öyle değil", "tekrar", "değiştir", "hayir"]
+        is_correction = any(kw in user_message.lower() for kw in correction_keywords)
+
+        if is_correction and len(history) >= 2:
+            # Son kullanıcı mesajını bul ve düzeltme olarak öğren
+            last_user_msg = ""
+            for msg in reversed(history[:-1]):
+                if msg["role"] == "user":
+                    last_user_msg = msg["content"]
+                    break
+            if last_user_msg:
+                learner.learn_from_correction(last_user_msg, user_message)
+
+        # 5. HAFIZA
         memory.add_message("user", user_message)
         history = memory.get_history()
 
-        # 4. LLM'E GÖNDER (Tool calling prompt ile)
-        messages_for_llm = [{"role": "system", "content": TOOL_CALLING_PROMPT}] + history
+        # 6. LLM'E GÖNDER (Tool calling + Learning context)
+        system_content = TOOL_CALLING_PROMPT
+        if learning_context:
+            system_content += f"\n\n--- ÖĞRENİLMİŞ BİLGİLER ---\n{learning_context}\n--- BİTİŞ ---"
+
+        messages_for_llm = [{"role": "system", "content": system_content}] + history
 
         try:
             # İlk LLM çağrısı
             response = await llm.chat_completion(messages_for_llm, max_tokens=4096)
 
-            # 5. TOOL CALL PARSE ET VE ÇALIŞTIR
+            # 7. TOOL CALL PARSE ET VE ÇALIŞTIR
             tool_calls = parse_tool_calls(response)
 
             if tool_calls:
-                # Araçları çalıştır
                 tool_results = []
+                tools_used = []
                 for tc in tool_calls:
                     tool_name = tc.get("name", "")
                     tool_params = tc.get("params", {})
                     logger.info(f"Araç çalıştırılıyor: {tool_name} - Params: {tool_params}")
                     result = await execute_tool(tool_name, tool_params)
                     tool_results.append(f"[{tool_name}] {result}")
+                    tools_used.append(tool_name)
 
-                # Araç sonuçlarını LLM'e gönder, kullanıcıya özet yaptır
                 tool_results_text = "\n\n".join(tool_results)
-                
+
+                # Araç sonuçlarını LLM'e gönder
                 followup_messages = messages_for_llm + [
                     {"role": "assistant", "content": response},
-                    {"role": "system", "content": f"Araç sonuçları:\n{tool_results_text}\n\nKullanıcıya sonucu kısa ve net özetle. Tekrar araç çağırma."}
+                    {"role": "system", "content": f"Araç sonuçları:\n{tool_results_text}\n\nKullanıcıya sonucu kısa ve net özetle. Tekrar araç çağırma. Talimat verme."}
                 ]
 
                 final_response = await llm.chat_completion(followup_messages, max_tokens=2048)
                 final_response = remove_tool_calls_from_response(final_response)
 
-                # Eğer final_response boşsa direkt tool sonuçlarını göster
                 if not final_response.strip():
                     final_response = tool_results_text
+
+                # 8. ÖĞRENME: Başarılı etkileşimi kaydet
+                success = "❌" not in tool_results_text
+                for tool_name in tools_used:
+                    learner.analyze_interaction(
+                        user_input=user_message,
+                        bot_response=final_response[:200],
+                        tool_used=tool_name,
+                        success=success
+                    )
+
+                if success:
+                    learner.record_success(
+                        trigger=user_message[:80],
+                        action=", ".join(tools_used),
+                        tool=tools_used[0] if tools_used else ""
+                    )
 
                 memory.add_message("assistant", final_response)
                 await _send_long_message(bot, chat_id, final_response)
@@ -475,6 +548,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 # Araç çağrısı yok, direkt yanıt
                 clean_response = remove_tool_calls_from_response(response)
+
+                # Öğrenme
+                learner.analyze_interaction(
+                    user_input=user_message,
+                    bot_response=clean_response[:200],
+                    success=True
+                )
+
                 memory.add_message("assistant", clean_response)
                 await _send_long_message(bot, chat_id, clean_response)
 
@@ -482,6 +563,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             error_msg = f"❌ Bir hata oluştu: {str(e)}\n\nLütfen tekrar deneyin."
             await bot.send_message(chat_id=chat_id, text=error_msg)
             logger.error(f"İşlem hatası: {e}", exc_info=True)
+
+            # Hatayı öğrenme sistemine kaydet
+            learner.log_error(
+                user_input=user_message,
+                bot_action="LLM/Tool çağrısı",
+                error_type="runtime_error",
+                correction="",
+                lesson=f"'{user_message[:50]}' gibi isteklerde dikkatli ol: {str(e)[:100]}"
+            )
 
 
 def _extract_secret_value(text: str, secret_type: str) -> str:
@@ -536,6 +626,9 @@ def create_bot_application() -> Application:
     if not TELEGRAM_BOT_TOKEN:
         raise ValueError("TELEGRAM_BOT_TOKEN ortam değişkeni tanımlı değil!")
 
+    # Varsayılan öğrenme kurallarını yükle
+    install_default_rules()
+
     application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
 
     application.add_handler(CommandHandler("start", cmd_start))
@@ -543,6 +636,7 @@ def create_bot_application() -> Application:
     application.add_handler(CommandHandler("status", cmd_status))
     application.add_handler(CommandHandler("clear", cmd_clear))
     application.add_handler(CommandHandler("secrets", cmd_secrets))
+    application.add_handler(CommandHandler("learned", cmd_learned))
 
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
