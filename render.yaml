@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: telegram-ai-code-agent
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: MISTRAL_API_KEY_1
+        sync: false
+      - key: MISTRAL_API_KEY_2
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: FERNET_KEY
+        sync: false
+      - key: RENDER_EXTERNAL_URL
+        sync: false
+    healthCheckPath: /health
+    autoDeploy: true
