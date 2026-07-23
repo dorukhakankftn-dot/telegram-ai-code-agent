@@ -335,10 +335,17 @@ class SelfLearning:
 
 def install_default_rules():
     """Başlangıç kurallarını yükler (ilk çalıştırmada)."""
+    # Önce tabloların var olduğundan emin ol
+    init_learning_tables()
+
     conn = get_connection()
-    cursor = conn.execute("SELECT COUNT(*) as cnt FROM learned_rules")
-    count = cursor.fetchone()["cnt"]
-    conn.close()
+    try:
+        cursor = conn.execute("SELECT COUNT(*) as cnt FROM learned_rules")
+        count = cursor.fetchone()["cnt"]
+    except Exception:
+        count = 0
+    finally:
+        conn.close()
 
     if count > 0:
         return  # Zaten kurallar var
