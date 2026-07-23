@@ -1,6 +1,6 @@
 """
 Araçlar (Tools) modülü - Ajanın yeteneklerini tanımlar.
-GitHub API, Web Arama/Kazıma, Dosya İşlemleri, Kod Analizi.
+GitHub API, Web Arama/Kazıma, Dosya İşlemleri, Kod Analizi, API Doğrulama.
 """
 import os
 import re
@@ -39,15 +39,14 @@ class GitHubTool:
             else:
                 user = self.client.get_user()
 
-            repos = user.get_repos(sort="updated")
-            result = f"📂 **{user.login}** kullanıcısının repoları:\n\n"
-            for i, repo in enumerate(repos[:20], 1):
-                visibility = "🔒 Private" if repo.private else "🌐 Public"
-                result += f"{i}. **{repo.name}** ({visibility})\n"
-                result += f"   ⭐ {repo.stargazers_count} | 🍴 {repo.forks_count}\n"
+            repos = list(user.get_repos(sort="updated", affiliation="owner"))
+            result = f"📂 **{user.login}** ({len(repos)} repo):\n\n"
+            for i, repo in enumerate(repos[:25], 1):
+                visibility = "🔒" if repo.private else "🌐"
+                result += f"{i}. {visibility} **{repo.name}**"
                 if repo.description:
-                    result += f"   📝 {repo.description[:80]}\n"
-                result += "\n"
+                    result += f" - {repo.description[:60]}"
+                result += f"\n   ⭐{repo.stargazers_count} | 🍴{repo.forks_count} | 📝{repo.language or 'N/A'}\n"
             return result
 
         except GithubException as e:
@@ -67,7 +66,7 @@ class GitHubTool:
                 private=private,
                 auto_init=True,
             )
-            return f"✅ Repo başarıyla oluşturuldu!\n\n📂 **{repo.name}**\n🔗 {repo.html_url}\n{'🔒 Private' if private else '🌐 Public'}"
+            return f"✅ Repo oluşturuldu!\n📂 **{repo.name}**\n🔗 {repo.html_url}\n{'🔒 Private' if private else '🌐 Public'}"
 
         except GithubException as e:
             return f"❌ Repo oluşturma hatası: {e.data.get('message', str(e))}"
@@ -97,10 +96,10 @@ class GitHubTool:
             user = self.client.get_user()
             repo = user.get_repo(old_name)
             repo.edit(name=new_name)
-            return f"✅ Repo adı değiştirildi: **{old_name}** → **{new_name}**\n🔗 {repo.html_url}"
+            return f"✅ Repo yeniden adlandırıldı: **{old_name}** → **{new_name}**\n🔗 {repo.html_url}"
 
         except GithubException as e:
-            return f"❌ Repo yeniden adlandırma hatası: {e.data.get('message', str(e))}"
+            return f"❌ Yeniden adlandırma hatası: {e.data.get('message', str(e))}"
 
     def set_repo_visibility(self, repo_name: str, private: bool) -> str:
         """Tek bir reponun görünürlüğünü değiştirir."""
@@ -131,24 +130,30 @@ class GitHubTool:
 
             results = []
             success_count = 0
+            skip_count = 0
             error_count = 0
 
             for repo in repos:
                 try:
                     if repo.private != private:
                         repo.edit(private=private)
-                        results.append(f"✅ {repo.name} → {target}")
+                        results.append(f"  ✅ {repo.name}")
                         success_count += 1
                     else:
-                        results.append(f"⏭️ {repo.name} (zaten {target})")
+                        skip_count += 1
                 except GithubException as e:
-                    results.append(f"❌ {repo.name}: {e.data.get('message', 'hata')}")
+                    results.append(f"  ❌ {repo.name}: {e.data.get('message', 'hata')}")
                     error_count += 1
 
-            summary = f"📊 **Toplu Görünürlük Değişikliği Tamamlandı**\n"
-            summary += f"Hedef: {target}\n"
-            summary += f"✅ Başarılı: {success_count} | ❌ Hata: {error_count} | Toplam: {len(repos)}\n\n"
-            summary += "\n".join(results[:30])  # İlk 30'u göster
+            summary = f"📊 **Toplu Görünürlük Değişikliği**\n"
+            summary += f"🎯 Hedef: {target}\n"
+            summary += f"✅ Değiştirildi: {success_count}\n"
+            summary += f"⏭️ Zaten {target}: {skip_count}\n"
+            if error_count:
+                summary += f"❌ Hata: {error_count}\n"
+            summary += f"📦 Toplam: {len(repos)}\n"
+            if results:
+                summary += "\n" + "\n".join(results[:20])
 
             return summary
 
@@ -164,13 +169,21 @@ class GitHubTool:
         try:
             user = self.client.get_user()
             repo = user.get_repo(repo_name)
-            content = repo.get_contents(file_path, ref=branch)
+            
+            # Önce main dene, yoksa master
+            try:
+                content = repo.get_contents(file_path, ref=branch)
+            except GithubException:
+                content = repo.get_contents(file_path, ref="master")
 
             if isinstance(content, list):
-                files = [f"📄 {item.path}" for item in content]
-                return f"📂 {file_path} dizini:\n" + "\n".join(files)
+                files = [f"{'📂' if item.type == 'dir' else '📄'} {item.path}" for item in content]
+                return f"📂 **{repo_name}/{file_path}**:\n" + "\n".join(files)
 
-            return f"📄 **{file_path}**:\n```\n{content.decoded_content.decode()}\n```"
+            decoded = content.decoded_content.decode()
+            if len(decoded) > 3000:
+                decoded = decoded[:3000] + "\n\n... [kırpıldı - toplam {len(decoded)} karakter]"
+            return f"📄 **{repo_name}/{file_path}**:\n```\n{decoded}\n```"
 
         except GithubException as e:
             return f"❌ Dosya okuma hatası: {e.data.get('message', str(e))}"
@@ -189,13 +202,21 @@ class GitHubTool:
 
             try:
                 existing = repo.get_contents(file_path, ref=branch)
-                repo.update_file(
-                    file_path, message, content, existing.sha, branch=branch
-                )
-                return f"✅ Dosya güncellendi: {file_path}"
+                repo.update_file(file_path, message, content, existing.sha, branch=branch)
+                return f"✅ Dosya güncellendi: **{repo_name}/{file_path}**"
             except GithubException:
-                repo.create_file(file_path, message, content, branch=branch)
-                return f"✅ Dosya oluşturuldu: {file_path}"
+                try:
+                    repo.create_file(file_path, message, content, branch=branch)
+                    return f"✅ Dosya oluşturuldu: **{repo_name}/{file_path}**"
+                except GithubException:
+                    # master branch dene
+                    try:
+                        existing = repo.get_contents(file_path, ref="master")
+                        repo.update_file(file_path, message, content, existing.sha, branch="master")
+                        return f"✅ Dosya güncellendi: **{repo_name}/{file_path}** (master)"
+                    except GithubException:
+                        repo.create_file(file_path, message, content, branch="master")
+                        return f"✅ Dosya oluşturuldu: **{repo_name}/{file_path}** (master)"
 
         except GithubException as e:
             return f"❌ Dosya işlem hatası: {e.data.get('message', str(e))}"
@@ -208,9 +229,9 @@ class GitHubTool:
 
         try:
             repos = self.client.search_repositories(query, sort="stars")
-            result = f"🔍 '{query}' araması sonuçları:\n\n"
+            result = f"🔍 '{query}' araması:\n\n"
             for i, repo in enumerate(repos[:limit], 1):
-                result += f"{i}. **{repo.full_name}** ⭐ {repo.stargazers_count}\n"
+                result += f"{i}. **{repo.full_name}** ⭐{repo.stargazers_count}\n"
                 if repo.description:
                     result += f"   {repo.description[:100]}\n"
                 result += f"   🔗 {repo.html_url}\n\n"
@@ -218,6 +239,31 @@ class GitHubTool:
 
         except GithubException as e:
             return f"❌ Arama hatası: {e.data.get('message', str(e))}"
+
+    def get_repo_info(self, repo_name: str) -> str:
+        """Repo detay bilgilerini döndürür."""
+        err = self._check_auth()
+        if err:
+            return err
+
+        try:
+            user = self.client.get_user()
+            repo = user.get_repo(repo_name)
+            
+            info = f"📂 **{repo.name}**\n\n"
+            info += f"📝 {repo.description or 'Açıklama yok'}\n"
+            info += f"🔗 {repo.html_url}\n"
+            info += f"{'🔒 Private' if repo.private else '🌐 Public'}\n"
+            info += f"📝 Dil: {repo.language or 'N/A'}\n"
+            info += f"⭐ Stars: {repo.stargazers_count}\n"
+            info += f"🍴 Forks: {repo.forks_count}\n"
+            info += f"📊 Size: {repo.size} KB\n"
+            info += f"🌿 Default branch: {repo.default_branch}\n"
+            
+            return info
+
+        except GithubException as e:
+            return f"❌ Repo bilgi hatası: {e.data.get('message', str(e))}"
 
 
 # ==================== WEB ARAMA / KAZIMA ====================
@@ -233,7 +279,7 @@ class WebTool:
                 response = await client.get(
                     "https://html.duckduckgo.com/html/",
                     params={"q": query},
-                    headers={"User-Agent": "Mozilla/5.0 (compatible; TelegramBot/1.0)"},
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
                 )
 
                 if response.status_code != 200:
@@ -257,13 +303,13 @@ class WebTool:
             return f"❌ Web arama hatası: {str(e)}"
 
     @staticmethod
-    async def fetch_url(url: str, max_length: int = 3000) -> str:
+    async def fetch_url(url: str, max_length: int = 4000) -> str:
         """Bir URL'nin içeriğini çeker."""
         try:
             async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
                 response = await client.get(
                     url,
-                    headers={"User-Agent": "Mozilla/5.0 (compatible; TelegramBot/1.0)"},
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
                 )
 
                 if response.status_code != 200:
@@ -278,7 +324,7 @@ class WebTool:
                 if len(text) > max_length:
                     text = text[:max_length] + "\n\n... [kırpıldı]"
 
-                return f"🌐 **{url}** içeriği:\n\n{text}"
+                return f"🌐 **{url}**:\n\n{text}"
 
         except Exception as e:
             return f"❌ URL çekme hatası: {str(e)}"
@@ -303,7 +349,7 @@ class FileTool:
                 os.makedirs(dir_path, exist_ok=True)
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(content)
-            return f"✅ Dosya yazıldı: {filename} ({len(content)} karakter)"
+            return f"✅ Dosya yazıldı: **{filename}** ({len(content)} karakter)"
         except Exception as e:
             return f"❌ Dosya yazma hatası: {str(e)}"
 
@@ -327,7 +373,7 @@ class FileTool:
                 return f"❌ Dizin bulunamadı: {directory}"
 
             items = []
-            for item in os.listdir(dirpath):
+            for item in sorted(os.listdir(dirpath)):
                 full_path = os.path.join(dirpath, item)
                 if os.path.isdir(full_path):
                     items.append(f"📂 {item}/")
@@ -336,7 +382,7 @@ class FileTool:
                     items.append(f"📄 {item} ({size} bytes)")
 
             if items:
-                return f"📂 Workspace/{directory}:\n" + "\n".join(items)
+                return f"📂 **Workspace/{directory}**:\n" + "\n".join(items)
             else:
                 return "📂 Dizin boş."
         except Exception as e:
@@ -349,7 +395,7 @@ class FileTool:
             if not os.path.exists(filepath):
                 return f"❌ Dosya bulunamadı: {filename}"
             os.remove(filepath)
-            return f"✅ Dosya silindi: {filename}"
+            return f"✅ Dosya silindi: **{filename}**"
         except Exception as e:
             return f"❌ Dosya silme hatası: {str(e)}"
 
@@ -365,46 +411,81 @@ class CodeAnalysisTool:
         analysis = f"🔍 **Kod Analizi** ({language}):\n\n"
 
         lines = code.split("\n")
-        analysis += f"📊 **Genel Bilgiler:**\n"
+        non_empty = [l for l in lines if l.strip()]
+        comments = [l for l in lines if l.strip().startswith('#') or l.strip().startswith('//')]
+        
+        analysis += f"📊 **Metrikler:**\n"
         analysis += f"  • Toplam satır: {len(lines)}\n"
-        analysis += f"  • Boş satır: {sum(1 for l in lines if not l.strip())}\n"
-        analysis += f"  • Yorum satırı: {sum(1 for l in lines if l.strip().startswith('#'))}\n\n"
+        analysis += f"  • Kod satırı: {len(non_empty) - len(comments)}\n"
+        analysis += f"  • Yorum satırı: {len(comments)}\n"
+        analysis += f"  • Boş satır: {len(lines) - len(non_empty)}\n\n"
 
         if language == "python":
+            # Fonksiyonları bul
             functions = re.findall(r'def\s+(\w+)\s*\(([^)]*)\)', code)
             if functions:
                 analysis += f"🔧 **Fonksiyonlar ({len(functions)}):**\n"
                 for name, params in functions:
-                    analysis += f"  • {name}({params})\n"
+                    analysis += f"  • `{name}({params})`\n"
                 analysis += "\n"
 
+            # Sınıfları bul
             classes = re.findall(r'class\s+(\w+)\s*(?:\(([^)]*)\))?:', code)
             if classes:
                 analysis += f"🏗️ **Sınıflar ({len(classes)}):**\n"
                 for name, parent in classes:
-                    parent_str = f" (← {parent})" if parent else ""
-                    analysis += f"  • {name}{parent_str}\n"
+                    parent_str = f" ← {parent}" if parent else ""
+                    analysis += f"  • `{name}{parent_str}`\n"
                 analysis += "\n"
 
+            # Import'ları bul
             imports = re.findall(r'^(?:from\s+\S+\s+)?import\s+.+$', code, re.MULTILINE)
             if imports:
                 analysis += f"📦 **Import'lar ({len(imports)}):**\n"
-                for imp in imports[:10]:
-                    analysis += f"  • {imp.strip()}\n"
+                for imp in imports[:15]:
+                    analysis += f"  • `{imp.strip()}`\n"
                 analysis += "\n"
 
+            # Güvenlik ve kalite kontrolleri
             issues = []
+            suggestions = []
+
             if re.search(r'except\s*:', code):
-                issues.append("⚠️ Bare except kullanımı (spesifik exception belirtin)")
+                issues.append("⚠️ Bare `except:` kullanımı → spesifik exception belirtin")
             if re.search(r'eval\s*\(', code):
-                issues.append("🚨 eval() kullanımı (güvenlik riski)")
+                issues.append("🚨 `eval()` kullanımı → güvenlik riski, alternatif kullanın")
             if re.search(r'exec\s*\(', code):
-                issues.append("🚨 exec() kullanımı (güvenlik riski)")
+                issues.append("🚨 `exec()` kullanımı → güvenlik riski")
+            if re.search(r'import\s+os.*system', code) or re.search(r'subprocess.*shell\s*=\s*True', code):
+                issues.append("🚨 Shell injection riski → shell=False kullanın")
+            if re.search(r'password.*=.*["\'][^"\']+["\']', code, re.IGNORECASE):
+                issues.append("🚨 Hardcoded password → environment variable kullanın")
+            if not re.search(r'(logging|logger)', code) and len(non_empty) > 20:
+                suggestions.append("💡 Logging ekleyin")
+            if not re.search(r'(try|except)', code) and len(non_empty) > 30:
+                suggestions.append("💡 Error handling ekleyin")
+            if not re.search(r'""".*?"""|\'\'\'.*?\'\'\'', code, re.DOTALL) and len(functions) > 2:
+                suggestions.append("💡 Docstring ekleyin")
 
             if issues:
-                analysis += "⚠️ **Potansiyel Sorunlar:**\n"
+                analysis += "🚨 **Sorunlar:**\n"
                 for issue in issues:
                     analysis += f"  {issue}\n"
+                analysis += "\n"
+
+            if suggestions:
+                analysis += "💡 **Öneriler:**\n"
+                for s in suggestions:
+                    analysis += f"  {s}\n"
+                analysis += "\n"
+
+            # Genel değerlendirme
+            score = 10
+            score -= len(issues) * 2
+            score -= max(0, (len(non_empty) - len(comments)) / len(non_empty) * 2 - 1) if non_empty else 0
+            score = max(1, min(10, score))
+            
+            analysis += f"📈 **Kalite Skoru:** {'⭐' * int(score)} ({score:.0f}/10)\n"
 
         return analysis
 

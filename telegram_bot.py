@@ -19,6 +19,7 @@ from memory import ConversationMemory, TaskCheckpoint
 from llm_manager import llm
 from security import detect_secret, encrypt_secret, censor_message, list_secrets
 from tools import github_tool, web_tool, file_tool, code_tool
+from api_validator import api_validator
 from learning import SelfLearning, install_default_rules
 from config import TELEGRAM_BOT_TOKEN
 
@@ -32,7 +33,7 @@ TOOLS_SCHEMA = [
         "name": "github_create_repo",
         "description": "GitHub'da yeni bir repo oluşturur.",
         "parameters": {
-            "name": "Repo adı (Türkçe karakter ve boşluk KULLANMA, tire veya alt çizgi kullan)",
+            "name": "Repo adı (Türkçe karakter ve boşluk KULLANMA, tire kullan)",
             "description": "Repo açıklaması (opsiyonel)",
             "private": "true veya false (varsayılan: false)"
         }
@@ -40,17 +41,12 @@ TOOLS_SCHEMA = [
     {
         "name": "github_delete_repo",
         "description": "GitHub'da bir repoyu siler.",
-        "parameters": {
-            "repo_name": "Silinecek repo adı"
-        }
+        "parameters": {"repo_name": "Silinecek repo adı"}
     },
     {
         "name": "github_rename_repo",
         "description": "GitHub'da bir reponun adını değiştirir.",
-        "parameters": {
-            "old_name": "Mevcut repo adı",
-            "new_name": "Yeni repo adı"
-        }
+        "parameters": {"old_name": "Mevcut repo adı", "new_name": "Yeni repo adı"}
     },
     {
         "name": "github_list_repos",
@@ -58,19 +54,19 @@ TOOLS_SCHEMA = [
         "parameters": {}
     },
     {
+        "name": "github_repo_info",
+        "description": "Bir repo hakkında detaylı bilgi verir.",
+        "parameters": {"repo_name": "Repo adı"}
+    },
+    {
         "name": "github_set_repo_private",
         "description": "Bir repoyu private veya public yapar.",
-        "parameters": {
-            "repo_name": "Repo adı",
-            "private": "true veya false"
-        }
+        "parameters": {"repo_name": "Repo adı", "private": "true veya false"}
     },
     {
         "name": "github_set_all_repos_private",
-        "description": "TÜM repoları private veya public yapar. Kullanıcı 'bütün repoları private yap' dediğinde bunu çağır.",
-        "parameters": {
-            "private": "true veya false"
-        }
+        "description": "TÜM repoları private veya public yapar.",
+        "parameters": {"private": "true veya false"}
     },
     {
         "name": "github_create_file",
@@ -85,73 +81,70 @@ TOOLS_SCHEMA = [
     {
         "name": "github_read_file",
         "description": "GitHub reposundan dosya okur.",
-        "parameters": {
-            "repo_name": "Repo adı",
-            "file_path": "Dosya yolu"
-        }
+        "parameters": {"repo_name": "Repo adı", "file_path": "Dosya yolu"}
     },
     {
         "name": "github_search",
         "description": "GitHub'da repo arar.",
-        "parameters": {
-            "query": "Arama sorgusu"
-        }
+        "parameters": {"query": "Arama sorgusu"}
     },
     {
         "name": "web_search",
         "description": "Web'de arama yapar.",
-        "parameters": {
-            "query": "Arama sorgusu"
-        }
+        "parameters": {"query": "Arama sorgusu"}
     },
     {
         "name": "web_fetch",
-        "description": "Bir URL'nin içeriğini çeker.",
-        "parameters": {
-            "url": "Çekilecek URL"
-        }
+        "description": "Bir URL'nin içeriğini çeker ve özetler.",
+        "parameters": {"url": "Çekilecek URL"}
     },
     {
         "name": "file_write",
         "description": "Dosya oluşturur/yazar.",
-        "parameters": {
-            "filename": "Dosya adı",
-            "content": "Dosya içeriği"
-        }
+        "parameters": {"filename": "Dosya adı", "content": "Dosya içeriği"}
     },
     {
         "name": "file_read",
         "description": "Dosya okur.",
-        "parameters": {
-            "filename": "Dosya adı"
-        }
+        "parameters": {"filename": "Dosya adı"}
+    },
+    {
+        "name": "file_list",
+        "description": "Workspace'deki dosyaları listeler.",
+        "parameters": {"directory": "Dizin (opsiyonel, varsayılan: kök)"}
     },
     {
         "name": "code_analyze",
-        "description": "Kodu analiz eder.",
+        "description": "Kodu analiz eder, sorunları ve önerileri listeler.",
+        "parameters": {"code": "Analiz edilecek kod", "language": "Dil (varsayılan: python)"}
+    },
+    {
+        "name": "validate_api_key",
+        "description": "Bir API anahtarının geçerli olup olmadığını test eder. Desteklenen servisler: github, openai, mistral, telegram, anthropic, huggingface, replicate, stripe, sendgrid, cloudflare. Servis belirtilmezse otomatik algılar.",
         "parameters": {
-            "code": "Analiz edilecek kod",
-            "language": "Programlama dili (varsayılan: python)"
+            "key": "Test edilecek API anahtarı",
+            "service": "Servis adı (opsiyonel, otomatik algılanır)"
         }
     }
 ]
 
-TOOL_CALLING_PROMPT = """Sen bir OTONOM AJAN'sın. Kullanıcının isteklerini KENDİN yaparsın. ASLA kullanıcıya talimat verme, kod verme veya adım anlatma. İŞİ KENDİN YAP.
+TOOL_CALLING_PROMPT = """Sen dünyanın en yetenekli OTONOM AI KOD AJANISIN. Kullanıcının isteklerini KENDİN yaparsın.
 
-Kullanılabilir araçların:
-""" + json.dumps(TOOLS_SCHEMA, ensure_ascii=False, indent=2) + """
-
-KURALLAR:
-1. Araç kullanman gerekiyorsa yanıtını MUTLAKA şu formatta ver:
+## MUTLAK KURALLAR
+1. İşi KENDİN yap. ASLA "şu kodu çalıştır", "şu adımları izle", "şöyle yapabilirsin" DEME.
+2. Araç kullanman gerekiyorsa MUTLAKA şu formatı kullan:
    [TOOL_CALL]{"name": "araç_adı", "params": {"param1": "değer1"}}[/TOOL_CALL]
-2. Birden fazla araç gerekiyorsa her birini ayrı [TOOL_CALL]...[/TOOL_CALL] bloğunda yaz.
-3. Araç gerekmiyorsa (sohbet, bilgi verme) normal yanıt ver.
-4. ASLA kullanıcıya "şu kodu çalıştırın" veya "şu adımları izleyin" deme.
-5. Repo adlarında Türkçe karakter ve boşluk KULLANMA. Otomatik düzelt: "deneme reposu" → "deneme-reposu"
-6. "bütün/tüm repoları private yap" → github_set_all_repos_private kullan.
-7. Kullanıcı düzeltme isterse (hayır, yanlış, düzelt) hemen düzelt, açıklama yapma.
-8. Yanıtların kısa ve öz olsun. İşi yap, sonucu bildir.
-"""
+3. Birden fazla araç gerekiyorsa her birini ayrı blokta yaz.
+4. Araç gerekmiyorsa (sohbet, bilgi, açıklama) normal yanıt ver.
+5. Repo adlarında Türkçe karakter ve boşluk KULLANMA: "deneme reposu" → "deneme-reposu"
+6. "bütün/tüm repoları private/public yap" → github_set_all_repos_private
+7. Düzeltme isteklerinde (hayır, yanlış, düzelt) HEMEN düzelt, açıklama yapma.
+8. Yanıtların KISA ve ÖZ olsun.
+9. API key test etmek isterse validate_api_key kullan.
+10. Kullanıcı bir key gönderip "çalışıyor mu?" derse validate_api_key ile test et.
+
+## ARAÇLAR
+""" + json.dumps(TOOLS_SCHEMA, ensure_ascii=False, indent=2)
 
 
 # ==================== TYPING INDICATOR ====================
@@ -205,8 +198,7 @@ async def execute_tool(name: str, params: dict) -> str:
     """Araç adına göre ilgili fonksiyonu çalıştırır."""
     try:
         if name == "github_create_repo":
-            repo_name = params.get("name", "")
-            repo_name = sanitize_repo_name(repo_name)
+            repo_name = sanitize_repo_name(params.get("name", ""))
             description = params.get("description", "")
             private = str(params.get("private", "false")).lower() == "true"
             return github_tool.create_repo(repo_name, description, private)
@@ -221,6 +213,9 @@ async def execute_tool(name: str, params: dict) -> str:
 
         elif name == "github_list_repos":
             return github_tool.list_repos()
+
+        elif name == "github_repo_info":
+            return github_tool.get_repo_info(params.get("repo_name", ""))
 
         elif name == "github_set_repo_private":
             repo_name = params.get("repo_name", "")
@@ -263,16 +258,26 @@ async def execute_tool(name: str, params: dict) -> str:
         elif name == "file_read":
             return file_tool.read_file(params.get("filename", ""))
 
+        elif name == "file_list":
+            return file_tool.list_files(params.get("directory", ""))
+
         elif name == "code_analyze":
             return code_tool.analyze_code(
                 params.get("code", ""),
                 params.get("language", "python"),
             )
 
+        elif name == "validate_api_key":
+            key = params.get("key", "")
+            service = params.get("service", None)
+            result = await api_validator.validate_key(key, service)
+            return api_validator.format_result(result)
+
         else:
             return f"❌ Bilinmeyen araç: {name}"
 
     except Exception as e:
+        logger.error(f"Araç hatası ({name}): {e}", exc_info=True)
         return f"❌ Araç çalıştırma hatası ({name}): {str(e)}"
 
 
@@ -297,7 +302,7 @@ def parse_tool_calls(response: str) -> list:
             data = json.loads(match.strip())
             tool_calls.append(data)
         except json.JSONDecodeError as e:
-            logger.error(f"Tool call parse hatası: {e} - Data: {match}")
+            logger.error(f"Tool call parse hatası: {e} - Data: {match[:200]}")
 
     return tool_calls
 
@@ -313,22 +318,16 @@ def remove_tool_calls_from_response(response: str) -> str:
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome = (
         "🤖 **Otonom AI Kod Ajanı** aktif!\n\n"
-        "Ben senin kişisel yazılım asistanınım. İstediğin işi KENDİM yaparım ve her etkileşimden öğrenirim.\n\n"
-        "🔧 **Yapabileceklerim:**\n"
-        "• GitHub'da repo oluşturma/silme/düzenleme\n"
-        "• Tüm repoları private/public yapma\n"
-        "• Kod yazma, analiz ve debugging\n"
+        "Profesyonel seviye yazılım asistanınım. İstediğin işi KENDİM yaparım.\n\n"
+        "🔧 **Yeteneklerim:**\n"
+        "• GitHub yönetimi (repo, dosya, toplu işlem)\n"
+        "• API key doğrulama (çalışıyor mu test)\n"
+        "• Kod yazma, analiz, review, debugging\n"
         "• Web araması ve bilgi toplama\n"
         "• Dosya oluşturma ve düzenleme\n"
-        "• Güvenli anahtar saklama\n\n"
-        "🧠 **Öğrenme:** Her etkileşimden öğrenirim. Hata yaparsam düzelt, bir daha tekrarlamam!\n\n"
-        "📋 **Komutlar:**\n"
-        "/start - Botu başlat\n"
-        "/help - Yardım\n"
-        "/status - Sistem durumu\n"
-        "/clear - Sohbet geçmişini temizle\n"
-        "/secrets - Kayıtlı anahtarları listele\n"
-        "/learned - Öğrendiğim kuralları göster\n\n"
+        "• Güvenli anahtar saklama (Fernet)\n\n"
+        "🧠 **Öğrenme:** Her etkileşimden öğrenirim!\n\n"
+        "📋 /help - Tüm komutlar\n\n"
         "💬 Ne yapmamı istersen söyle!"
     )
     await update.message.reply_text(welcome, parse_mode=ParseMode.MARKDOWN)
@@ -336,19 +335,24 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     help_text = (
-        "📖 **Kullanım Kılavuzu**\n\n"
-        "**Doğal dilde söyle, ben yapayım:**\n"
-        "• 'deneme-reposu adında bir repo oluştur'\n"
+        "📖 **Komutlar & Yetenekler**\n\n"
+        "**Komutlar:**\n"
+        "/start - Başlat\n"
+        "/help - Bu menü\n"
+        "/status - Sistem durumu\n"
+        "/clear - Geçmişi temizle\n"
+        "/secrets - Kayıtlı anahtarlar\n"
+        "/learned - Öğrendiklerimi göster\n\n"
+        "**Doğal dilde söyle:**\n"
+        "• 'proje-adi adında repo oluştur'\n"
         "• 'bütün repolarımı private yap'\n"
-        "• 'şu repoyu sil: repo-adi'\n"
-        "• 'web'de Python FastAPI ara'\n"
-        "• 'bu kodu analiz et: ...'\n\n"
-        "**🧠 Öğrenme Sistemi:**\n"
-        "• Hata yaparsam 'hayır, şöyle yap' de → öğrenirim\n"
+        "• 'bu key çalışıyor mu: sk-xxx...'\n"
+        "• 'web'de FastAPI best practices ara'\n"
+        "• 'bu kodu analiz et: ```code```'\n\n"
+        "**🧠 Öğrenme:**\n"
+        "• Hata yaparsam 'hayır, şöyle yap' de\n"
         "• Tercihlerini hatırlarım\n"
-        "• Her başarılı işlemi kaydederim\n"
-        "• /learned ile öğrendiklerimi görebilirsin\n\n"
-        "**Önemli:** Ben sana talimat vermem, işi kendim yaparım! 🚀"
+        "• Aynı hatayı tekrarlamam"
     )
     await update.message.reply_text(help_text, parse_mode=ParseMode.MARKDOWN)
 
@@ -361,17 +365,15 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     status_text = (
         "📊 **Sistem Durumu**\n\n"
-        f"🧠 **LLM (Mistral):**\n"
-        f"  • Aktif anahtar: {llm_status['active_keys']}\n"
-        f"  • Mevcut: {llm_status['current_key']}\n"
+        f"🧠 **LLM (Mistral codestral-latest):**\n"
     )
     for key in llm_status["keys"]:
         emoji = "✅" if key["available"] else "🔴"
-        status_text += f"  • {emoji} {key['name']}: {key['request_count']} istek\n"
+        status_text += f"  {emoji} {key['name']}: {key['request_count']} istek | {key['error_count']} hata\n"
 
     status_text += f"\n📚 **Öğrenme:** {len(rules)} kural | {len(prefs)} tercih\n"
-    status_text += f"🔐 **Güvenlik:** {len(list_secrets())} kayıtlı anahtar\n"
-    status_text += "✅ **Bot:** Aktif"
+    status_text += f"🔐 **Vault:** {len(list_secrets())} kayıtlı anahtar\n"
+    status_text += "⚡ **Durum:** Aktif"
 
     await update.message.reply_text(status_text, parse_mode=ParseMode.MARKDOWN)
 
@@ -412,12 +414,12 @@ async def cmd_learned(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += "\n"
 
     if prefs:
-        text += "👤 **Senin Tercihlerin:**\n"
+        text += "👤 **Tercihlerin:**\n"
         for key, value in prefs.items():
             text += f"  • {key}: {value}\n"
 
     if not rules and not prefs:
-        text += "Henüz öğrenmeye başlamadım. Benimle etkileşime geç, öğreneyim!"
+        text += "Henüz öğrenmeye başlamadım. Kullandıkça öğrenirim!"
 
     await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
 
@@ -433,9 +435,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_message = update.message.text
     bot = context.bot
 
-    # 1. GÜVENLİK KONTROLÜ
+    # 1. GÜVENLİK KONTROLÜ - Ama "çalışıyor mu" / "test et" varsa doğrulama yap
+    is_validation_request = any(kw in user_message.lower() for kw in [
+        "çalışıyor mu", "test et", "doğrula", "geçerli mi", "kontrol et",
+        "validate", "check", "working"
+    ])
+
     is_secret, secret_type = detect_secret(user_message)
-    if is_secret:
+    
+    if is_secret and not is_validation_request:
+        # Sadece saklama isteği - sansürle ve kaydet
         try:
             await update.message.delete()
         except Exception as e:
@@ -446,14 +455,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if secret_value:
             encrypt_secret(secret_name, secret_value)
 
-        censored = censor_message(user_message)
         await bot.send_message(
             chat_id=chat_id,
             text=(
                 f"🔐 **Hassas veri algılandı!** ({secret_type})\n\n"
-                f"• Mesajınız güvenlik için silindi.\n"
-                f"• Anahtar şifrelenerek kaydedildi.\n"
-                f"• Kayıt adı: `{secret_name}`"
+                f"• Mesaj silindi ✅\n"
+                f"• Şifrelenerek kaydedildi ✅\n"
+                f"• Kayıt: `{secret_name}`\n\n"
+                f"💡 Key'in çalışıp çalışmadığını test etmemi istersen, mesajına 'çalışıyor mu?' veya 'test et' ekle."
             ),
             parse_mode=ParseMode.MARKDOWN,
         )
@@ -469,11 +478,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         memory = ConversationMemory(chat_id)
         history = memory.get_history()
 
-        correction_keywords = ["hayır", "yanlış", "düzelt", "öyle değil", "tekrar", "değiştir", "hayir"]
+        correction_keywords = ["hayır", "yanlış", "düzelt", "öyle değil", "tekrar", "değiştir", "hayir", "yanlis"]
         is_correction = any(kw in user_message.lower() for kw in correction_keywords)
 
         if is_correction and len(history) >= 2:
-            # Son kullanıcı mesajını bul ve düzeltme olarak öğren
             last_user_msg = ""
             for msg in reversed(history[:-1]):
                 if msg["role"] == "user":
@@ -486,18 +494,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         memory.add_message("user", user_message)
         history = memory.get_history()
 
-        # 6. LLM'E GÖNDER (Tool calling + Learning context)
+        # 6. LLM'E GÖNDER
         system_content = TOOL_CALLING_PROMPT
         if learning_context:
-            system_content += f"\n\n--- ÖĞRENİLMİŞ BİLGİLER ---\n{learning_context}\n--- BİTİŞ ---"
+            system_content += f"\n\n--- ÖĞRENİLMİŞ BİLGİLER (bunlara uy!) ---\n{learning_context}\n--- BİTİŞ ---"
 
         messages_for_llm = [{"role": "system", "content": system_content}] + history
 
         try:
-            # İlk LLM çağrısı
             response = await llm.chat_completion(messages_for_llm, max_tokens=4096)
 
-            # 7. TOOL CALL PARSE ET VE ÇALIŞTIR
+            # 7. TOOL CALL PARSE VE ÇALIŞTIR
             tool_calls = parse_tool_calls(response)
 
             if tool_calls:
@@ -506,17 +513,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 for tc in tool_calls:
                     tool_name = tc.get("name", "")
                     tool_params = tc.get("params", {})
-                    logger.info(f"Araç çalıştırılıyor: {tool_name} - Params: {tool_params}")
+                    logger.info(f"🔧 Araç: {tool_name} | Params: {json.dumps(tool_params, ensure_ascii=False)[:200]}")
                     result = await execute_tool(tool_name, tool_params)
                     tool_results.append(f"[{tool_name}] {result}")
                     tools_used.append(tool_name)
 
                 tool_results_text = "\n\n".join(tool_results)
 
-                # Araç sonuçlarını LLM'e gönder
+                # Sonucu LLM'e özetlet
                 followup_messages = messages_for_llm + [
                     {"role": "assistant", "content": response},
-                    {"role": "system", "content": f"Araç sonuçları:\n{tool_results_text}\n\nKullanıcıya sonucu kısa ve net özetle. Tekrar araç çağırma. Talimat verme."}
+                    {"role": "system", "content": f"Araç sonuçları:\n{tool_results_text}\n\nKullanıcıya sonucu KISA ve NET özetle. Talimat verme. Araç çağırma."}
                 ]
 
                 final_response = await llm.chat_completion(followup_messages, max_tokens=2048)
@@ -525,7 +532,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if not final_response.strip():
                     final_response = tool_results_text
 
-                # 8. ÖĞRENME: Başarılı etkileşimi kaydet
+                # ÖĞRENME
                 success = "❌" not in tool_results_text
                 for tool_name in tools_used:
                     learner.analyze_interaction(
@@ -534,7 +541,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         tool_used=tool_name,
                         success=success
                     )
-
                 if success:
                     learner.record_success(
                         trigger=user_message[:80],
@@ -546,31 +552,26 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await _send_long_message(bot, chat_id, final_response)
 
             else:
-                # Araç çağrısı yok, direkt yanıt
                 clean_response = remove_tool_calls_from_response(response)
-
-                # Öğrenme
                 learner.analyze_interaction(
                     user_input=user_message,
                     bot_response=clean_response[:200],
                     success=True
                 )
-
                 memory.add_message("assistant", clean_response)
                 await _send_long_message(bot, chat_id, clean_response)
 
         except Exception as e:
-            error_msg = f"❌ Bir hata oluştu: {str(e)}\n\nLütfen tekrar deneyin."
+            error_msg = f"❌ Hata: {str(e)}\n\nTekrar deneyin."
             await bot.send_message(chat_id=chat_id, text=error_msg)
             logger.error(f"İşlem hatası: {e}", exc_info=True)
 
-            # Hatayı öğrenme sistemine kaydet
             learner.log_error(
                 user_input=user_message,
                 bot_action="LLM/Tool çağrısı",
                 error_type="runtime_error",
                 correction="",
-                lesson=f"'{user_message[:50]}' gibi isteklerde dikkatli ol: {str(e)[:100]}"
+                lesson=f"'{user_message[:50]}' isteğinde hata: {str(e)[:100]}"
             )
 
 
@@ -579,11 +580,9 @@ def _extract_secret_value(text: str, secret_type: str) -> str:
     if secret_type == "github_token":
         match = re.search(r'(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}', text)
         return match.group(0) if match else text.strip()
-
     if secret_type == "openai_key":
         match = re.search(r'sk-[A-Za-z0-9]{20,}', text)
         return match.group(0) if match else text.strip()
-
     return text.strip()
 
 
@@ -591,11 +590,14 @@ async def _send_long_message(bot: Bot, chat_id: int, text: str, max_length: int 
     """Uzun mesajları bölerek gönderir."""
     if len(text) <= max_length:
         try:
-            await bot.send_message(
-                chat_id=chat_id, text=text, parse_mode=ParseMode.MARKDOWN
-            )
+            await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.MARKDOWN)
         except Exception:
-            await bot.send_message(chat_id=chat_id, text=text)
+            # Markdown hatası - düz metin gönder
+            try:
+                await bot.send_message(chat_id=chat_id, text=text)
+            except Exception as e:
+                logger.error(f"Mesaj gönderme hatası: {e}")
+                await bot.send_message(chat_id=chat_id, text="⚠️ Yanıt formatında sorun oluştu, lütfen tekrar deneyin.")
         return
 
     chunks = []
@@ -611,11 +613,12 @@ async def _send_long_message(bot: Bot, chat_id: int, text: str, max_length: int 
 
     for chunk in chunks:
         try:
-            await bot.send_message(
-                chat_id=chat_id, text=chunk, parse_mode=ParseMode.MARKDOWN
-            )
+            await bot.send_message(chat_id=chat_id, text=chunk, parse_mode=ParseMode.MARKDOWN)
         except Exception:
-            await bot.send_message(chat_id=chat_id, text=chunk)
+            try:
+                await bot.send_message(chat_id=chat_id, text=chunk)
+            except Exception:
+                pass
         await asyncio.sleep(0.5)
 
 
