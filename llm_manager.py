@@ -12,7 +12,6 @@ from config import (
     MISTRAL_API_KEY_2,
     MISTRAL_BASE_URL,
     MISTRAL_MODEL,
-    SYSTEM_PROMPT,
 )
 
 logger = logging.getLogger(__name__)
@@ -52,7 +51,6 @@ class MistralLoadBalancer:
         """Kullanılabilir bir anahtar döndürür."""
         now = time.time()
 
-        # Önce mevcut anahtarı dene
         for i in range(len(self.keys)):
             idx = (self.current_index + i) % len(self.keys)
             key_info = self.keys[idx]
@@ -71,32 +69,27 @@ class MistralLoadBalancer:
         key_info["blocked_until"] = time.time() + duration
         key_info["error_count"] += 1
         logger.warning(f"{key_info['name']} bloklandı ({duration}s). Hata sayısı: {key_info['error_count']}")
-
-        # Sonraki anahtara geç
         self.current_index = (self.current_index + 1) % len(self.keys)
 
     async def chat_completion(
         self,
         messages: List[Dict],
-        temperature: float = 0.7,
+        temperature: float = 0.3,
         max_tokens: int = 4096,
     ) -> str:
         """
         Mistral API'ye chat completion isteği gönderir.
         Rate limit durumunda otomatik key rotasyonu yapar.
+        Messages zaten system prompt içermeli.
         """
-        # System prompt'u mesajlara ekle
-        full_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
-
         last_error = None
-        max_retries = len(self.keys) * 2  # Her anahtar için 2 deneme
+        max_retries = len(self.keys) * 2
 
         for attempt in range(max_retries):
             key_info = self._get_available_key()
             if not key_info:
                 raise Exception("Kullanılabilir API anahtarı bulunamadı!")
 
-            # Bloklanmış anahtar için bekle
             wait_time = key_info["blocked_until"] - time.time()
             if wait_time > 0:
                 await asyncio.sleep(min(wait_time, 30))
@@ -111,7 +104,7 @@ class MistralLoadBalancer:
                         },
                         json={
                             "model": MISTRAL_MODEL,
-                            "messages": full_messages,
+                            "messages": messages,
                             "temperature": temperature,
                             "max_tokens": max_tokens,
                         },
@@ -123,14 +116,12 @@ class MistralLoadBalancer:
                         return data["choices"][0]["message"]["content"]
 
                     elif response.status_code == 429:
-                        # Rate limit - anahtarı blokla ve diğerine geç
                         retry_after = int(response.headers.get("Retry-After", 60))
                         self._block_key(key_info, retry_after)
-                        logger.warning(f"Rate limit! {key_info['name']} -> sonraki anahtar. Retry-After: {retry_after}s")
+                        logger.warning(f"Rate limit! {key_info['name']} -> sonraki anahtar.")
                         continue
 
                     elif response.status_code in (401, 403):
-                        # Geçersiz anahtar - kalıcı olarak blokla
                         self._block_key(key_info, 3600)
                         logger.error(f"Geçersiz anahtar: {key_info['name']}")
                         continue

@@ -42,7 +42,8 @@ class GitHubTool:
             repos = user.get_repos(sort="updated")
             result = f"📂 **{user.login}** kullanıcısının repoları:\n\n"
             for i, repo in enumerate(repos[:20], 1):
-                result += f"{i}. **{repo.name}** {'🔒' if repo.private else '🌐'}\n"
+                visibility = "🔒 Private" if repo.private else "🌐 Public"
+                result += f"{i}. **{repo.name}** ({visibility})\n"
                 result += f"   ⭐ {repo.stargazers_count} | 🍴 {repo.forks_count}\n"
                 if repo.description:
                     result += f"   📝 {repo.description[:80]}\n"
@@ -66,10 +67,93 @@ class GitHubTool:
                 private=private,
                 auto_init=True,
             )
-            return f"✅ Repo oluşturuldu: {repo.html_url}"
+            return f"✅ Repo başarıyla oluşturuldu!\n\n📂 **{repo.name}**\n🔗 {repo.html_url}\n{'🔒 Private' if private else '🌐 Public'}"
 
         except GithubException as e:
             return f"❌ Repo oluşturma hatası: {e.data.get('message', str(e))}"
+
+    def delete_repo(self, repo_name: str) -> str:
+        """Repo siler."""
+        err = self._check_auth()
+        if err:
+            return err
+
+        try:
+            user = self.client.get_user()
+            repo = user.get_repo(repo_name)
+            repo.delete()
+            return f"✅ **{repo_name}** reposu silindi."
+
+        except GithubException as e:
+            return f"❌ Repo silme hatası: {e.data.get('message', str(e))}"
+
+    def rename_repo(self, old_name: str, new_name: str) -> str:
+        """Repo adını değiştirir."""
+        err = self._check_auth()
+        if err:
+            return err
+
+        try:
+            user = self.client.get_user()
+            repo = user.get_repo(old_name)
+            repo.edit(name=new_name)
+            return f"✅ Repo adı değiştirildi: **{old_name}** → **{new_name}**\n🔗 {repo.html_url}"
+
+        except GithubException as e:
+            return f"❌ Repo yeniden adlandırma hatası: {e.data.get('message', str(e))}"
+
+    def set_repo_visibility(self, repo_name: str, private: bool) -> str:
+        """Tek bir reponun görünürlüğünü değiştirir."""
+        err = self._check_auth()
+        if err:
+            return err
+
+        try:
+            user = self.client.get_user()
+            repo = user.get_repo(repo_name)
+            repo.edit(private=private)
+            visibility = "Private 🔒" if private else "Public 🌐"
+            return f"✅ **{repo_name}** → {visibility}"
+
+        except GithubException as e:
+            return f"❌ Görünürlük değiştirme hatası: {e.data.get('message', str(e))}"
+
+    def set_all_repos_visibility(self, private: bool) -> str:
+        """Tüm repoların görünürlüğünü değiştirir."""
+        err = self._check_auth()
+        if err:
+            return err
+
+        try:
+            user = self.client.get_user()
+            repos = list(user.get_repos(affiliation="owner"))
+            target = "Private 🔒" if private else "Public 🌐"
+
+            results = []
+            success_count = 0
+            error_count = 0
+
+            for repo in repos:
+                try:
+                    if repo.private != private:
+                        repo.edit(private=private)
+                        results.append(f"✅ {repo.name} → {target}")
+                        success_count += 1
+                    else:
+                        results.append(f"⏭️ {repo.name} (zaten {target})")
+                except GithubException as e:
+                    results.append(f"❌ {repo.name}: {e.data.get('message', 'hata')}")
+                    error_count += 1
+
+            summary = f"📊 **Toplu Görünürlük Değişikliği Tamamlandı**\n"
+            summary += f"Hedef: {target}\n"
+            summary += f"✅ Başarılı: {success_count} | ❌ Hata: {error_count} | Toplam: {len(repos)}\n\n"
+            summary += "\n".join(results[:30])  # İlk 30'u göster
+
+            return summary
+
+        except GithubException as e:
+            return f"❌ Toplu işlem hatası: {e.data.get('message', str(e))}"
 
     def get_file_content(self, repo_name: str, file_path: str, branch: str = "main") -> str:
         """Repo'daki bir dosyanın içeriğini okur."""
@@ -83,7 +167,6 @@ class GitHubTool:
             content = repo.get_contents(file_path, ref=branch)
 
             if isinstance(content, list):
-                # Dizin ise dosya listesi döndür
                 files = [f"📄 {item.path}" for item in content]
                 return f"📂 {file_path} dizini:\n" + "\n".join(files)
 
@@ -147,7 +230,6 @@ class WebTool:
         """DuckDuckGo üzerinden web araması yapar."""
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                # DuckDuckGo HTML araması
                 response = await client.get(
                     "https://html.duckduckgo.com/html/",
                     params={"q": query},
@@ -157,10 +239,8 @@ class WebTool:
                 if response.status_code != 200:
                     return f"❌ Arama hatası (HTTP {response.status_code})"
 
-                # Basit HTML parsing
                 text = response.text
                 results = []
-                # Result linklerini bul
                 links = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>([^<]+)', text)
                 snippets = re.findall(r'class="result__snippet"[^>]*>([^<]+)', text)
 
@@ -189,14 +269,10 @@ class WebTool:
                 if response.status_code != 200:
                     return f"❌ Sayfa yüklenemedi (HTTP {response.status_code})"
 
-                # HTML'den metin çıkar (basit)
                 text = response.text
-                # Script ve style taglarını kaldır
                 text = re.sub(r'<script[^>]*>.*?</script>', '', text, flags=re.DOTALL)
                 text = re.sub(r'<style[^>]*>.*?</style>', '', text, flags=re.DOTALL)
-                # HTML taglarını kaldır
                 text = re.sub(r'<[^>]+>', ' ', text)
-                # Fazla boşlukları temizle
                 text = re.sub(r'\s+', ' ', text).strip()
 
                 if len(text) > max_length:
@@ -222,7 +298,9 @@ class FileTool:
         """Dosya yazar."""
         try:
             filepath = os.path.join(self.WORKSPACE, filename)
-            os.makedirs(os.path.dirname(filepath), exist_ok=True) if os.path.dirname(filepath) else None
+            dir_path = os.path.dirname(filepath)
+            if dir_path:
+                os.makedirs(dir_path, exist_ok=True)
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(content)
             return f"✅ Dosya yazıldı: {filename} ({len(content)} karakter)"
@@ -293,7 +371,6 @@ class CodeAnalysisTool:
         analysis += f"  • Yorum satırı: {sum(1 for l in lines if l.strip().startswith('#'))}\n\n"
 
         if language == "python":
-            # Fonksiyonları bul
             functions = re.findall(r'def\s+(\w+)\s*\(([^)]*)\)', code)
             if functions:
                 analysis += f"🔧 **Fonksiyonlar ({len(functions)}):**\n"
@@ -301,7 +378,6 @@ class CodeAnalysisTool:
                     analysis += f"  • {name}({params})\n"
                 analysis += "\n"
 
-            # Sınıfları bul
             classes = re.findall(r'class\s+(\w+)\s*(?:\(([^)]*)\))?:', code)
             if classes:
                 analysis += f"🏗️ **Sınıflar ({len(classes)}):**\n"
@@ -310,7 +386,6 @@ class CodeAnalysisTool:
                     analysis += f"  • {name}{parent_str}\n"
                 analysis += "\n"
 
-            # Import'ları bul
             imports = re.findall(r'^(?:from\s+\S+\s+)?import\s+.+$', code, re.MULTILINE)
             if imports:
                 analysis += f"📦 **Import'lar ({len(imports)}):**\n"
@@ -318,7 +393,6 @@ class CodeAnalysisTool:
                     analysis += f"  • {imp.strip()}\n"
                 analysis += "\n"
 
-            # Potansiyel sorunlar
             issues = []
             if re.search(r'except\s*:', code):
                 issues.append("⚠️ Bare except kullanımı (spesifik exception belirtin)")
@@ -326,9 +400,6 @@ class CodeAnalysisTool:
                 issues.append("🚨 eval() kullanımı (güvenlik riski)")
             if re.search(r'exec\s*\(', code):
                 issues.append("🚨 exec() kullanımı (güvenlik riski)")
-            if not re.search(r'if\s+__name__\s*==\s*["\']__main__["\']', code):
-                if re.search(r'^[a-zA-Z]', code, re.MULTILINE):
-                    issues.append("💡 if __name__ == '__main__' guard eksik")
 
             if issues:
                 analysis += "⚠️ **Potansiyel Sorunlar:**\n"
