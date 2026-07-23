@@ -1,0 +1,6 @@
+fastapi
+python-telegram-bot
+uvicorn
+cryptography
+pygithub
+mistralai

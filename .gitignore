@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.secret_keys
+agent_memory.db
+venv/
+.env
