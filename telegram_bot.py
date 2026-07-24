@@ -7,6 +7,7 @@ import logging
 import json
 import re
 import base64
+from typing import Dict
 from telegram import Update, Bot
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import (
@@ -432,13 +433,34 @@ async def cmd_security(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ==================== GÖRSEL İŞLEYİCİ ====================
 
+# Görsel analiz hata sayacı (chat_id -> hata sayısı)
+_vision_error_count: Dict[int, int] = {}
+_vision_disabled: Dict[int, bool] = {}
+
+
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Fotoğraf mesajlarını Pixtral ile analiz eder."""
+    """Fotoğraf mesajlarını Pixtral ile analiz eder. 2 hatadan sonra durur."""
     if not is_authorized(update.effective_chat.id):
         return
 
     chat_id = update.effective_chat.id
     bot = context.bot
+
+    # 2 hatadan sonra görsel analizi geçici olarak devre dışı bırak
+    if _vision_disabled.get(chat_id, False):
+        caption = update.message.caption or ""
+        if caption:
+            # Caption varsa normal metin olarak işle
+            update.message.text = caption
+            await handle_message(update, context)
+        else:
+            await bot.send_message(
+                chat_id=chat_id,
+                text="⚠️ Görsel analiz geçici olarak devre dışı (API hatası nedeniyle). "
+                     "Metin olarak ne istediğini yazabilirsin. "
+                     "Görsel analizi tekrar denemek için: /resetvision"
+            )
+        return
 
     async with TypingIndicator(bot, chat_id):
         try:
@@ -454,6 +476,10 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 image_base64=photo_b64,
             )
 
+            # Başarılı - hata sayacını sıfırla
+            _vision_error_count[chat_id] = 0
+            _vision_disabled[chat_id] = False
+
             memory = ConversationMemory(chat_id)
             memory.add_message("user", f"[GÖRSEL GÖNDERİLDİ] {caption}")
             memory.add_message("assistant", result)
@@ -462,7 +488,37 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         except Exception as e:
             logger.error(f"Görsel işleme hatası: {e}", exc_info=True)
-            await bot.send_message(chat_id=chat_id, text=f"❌ Görsel analiz hatası: {str(e)}")
+
+            # Hata sayacını artır
+            _vision_error_count[chat_id] = _vision_error_count.get(chat_id, 0) + 1
+            error_count = _vision_error_count[chat_id]
+
+            if error_count >= 2:
+                # 2 hatadan sonra devre dışı bırak
+                _vision_disabled[chat_id] = True
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=f"❌ Görsel analiz 2 kez başarısız oldu ({str(e)}).\n"
+                         f"Görsel analiz geçici olarak devre dışı bırakıldı.\n"
+                         f"Normal metin olarak benimle konuşmaya devam edebilirsin.\n"
+                         f"Tekrar denemek için: /resetvision"
+                )
+            else:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=f"❌ Görsel analiz hatası ({error_count}/2): {str(e)}\n"
+                         f"Bir kez daha deneyebilirsin. 2. hatada otomatik devre dışı kalır."
+                )
+
+
+async def cmd_resetvision(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Görsel analizi tekrar aktif eder."""
+    if not is_authorized(update.effective_chat.id):
+        return
+    chat_id = update.effective_chat.id
+    _vision_error_count[chat_id] = 0
+    _vision_disabled[chat_id] = False
+    await update.message.reply_text("✅ Görsel analiz tekrar aktif!")
 
 
 # ==================== ANA MESAJ İŞLEYİCİ ====================
@@ -771,6 +827,7 @@ def create_bot_application() -> Application:
     application.add_handler(CommandHandler("tasks", cmd_tasks))
     application.add_handler(CommandHandler("onetimetasks", cmd_onetimetasks))
     application.add_handler(CommandHandler("security", cmd_security))
+    application.add_handler(CommandHandler("resetvision", cmd_resetvision))
 
     # Fotoğraf handler (görsel okuma)
     application.add_handler(MessageHandler(filters.PHOTO, handle_photo))

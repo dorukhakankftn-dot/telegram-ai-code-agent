@@ -16,7 +16,7 @@ MISTRAL_API_KEY_3 = os.getenv("MISTRAL_API_KEY_3", "")
 MISTRAL_API_KEY_4 = os.getenv("MISTRAL_API_KEY_4", "")
 MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
 MISTRAL_MODEL = "codestral-latest"
-MISTRAL_VISION_MODEL = "pixtral-large-latest"
+MISTRAL_VISION_MODEL = "pixtral-12b-2409"
 
 # GitHub Token
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
