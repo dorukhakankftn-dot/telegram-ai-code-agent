@@ -357,6 +357,18 @@ class ProjectManager:
                 FOREIGN KEY (project_id) REFERENCES projects(id)
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS project_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL,
+                chat_id INTEGER NOT NULL,
+                key_name TEXT NOT NULL,
+                key_type TEXT NOT NULL,
+                encrypted_value TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id)
+            )
+        """)
         conn.commit()
         conn.close()
 
@@ -483,6 +495,117 @@ class ProjectManager:
         except Exception as e:
             logger.error(f"Project context hatası: {e}")
             return ""
+
+    def add_key(self, project_name: str, key_name: str, key_value: str, key_type: str = "generic") -> str:
+        """Projeye key ekler (Fernet ile şifrelenerek)."""
+        try:
+            from security import _get_fernet
+            conn = get_connection()
+            cursor = conn.execute(
+                "SELECT id FROM projects WHERE chat_id = ? AND name = ?",
+                (self.chat_id, project_name)
+            )
+            row = cursor.fetchone()
+            if not row:
+                conn.close()
+                return f"❌ '{project_name}' projesi bulunamadı."
+
+            fernet = _get_fernet()
+            encrypted = fernet.encrypt(key_value.encode()).decode()
+
+            conn.execute(
+                "INSERT INTO project_keys (project_id, chat_id, key_name, key_type, encrypted_value, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (row["id"], self.chat_id, key_name, key_type, encrypted, time.time())
+            )
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (time.time(), row["id"]))
+            conn.commit()
+            conn.close()
+            return f"✅ Key eklendi: **{key_name}** ({key_type}) → Proje: **{project_name}**"
+        except Exception as e:
+            return f"❌ Key ekleme hatası: {str(e)}"
+
+    def get_project_keys(self, project_name: str) -> str:
+        """Projedeki key'leri listeler (değerleri göstermez)."""
+        try:
+            conn = get_connection()
+            cursor = conn.execute(
+                "SELECT id FROM projects WHERE chat_id = ? AND name = ?",
+                (self.chat_id, project_name)
+            )
+            row = cursor.fetchone()
+            if not row:
+                conn.close()
+                return f"❌ '{project_name}' projesi bulunamadı."
+
+            cursor = conn.execute(
+                "SELECT key_name, key_type, created_at FROM project_keys WHERE project_id = ? ORDER BY created_at DESC",
+                (row["id"],)
+            )
+            keys = cursor.fetchall()
+            conn.close()
+
+            if not keys:
+                return f"🔐 **{project_name}** projesinde kayıtlı key yok."
+
+            text = f"🔐 **{project_name}** Proje Key'leri:\n\n"
+            for k in keys:
+                text += f"  • `{k['key_name']}` ({k['key_type']})\n"
+            return text
+        except Exception as e:
+            return f"❌ Hata: {str(e)}"
+
+    def decrypt_project_key(self, project_name: str, key_name: str) -> str:
+        """Projedeki bir key'in değerini çözer (dahili kullanım)."""
+        try:
+            from security import _get_fernet
+            conn = get_connection()
+            cursor = conn.execute(
+                "SELECT id FROM projects WHERE chat_id = ? AND name = ?",
+                (self.chat_id, project_name)
+            )
+            row = cursor.fetchone()
+            if not row:
+                conn.close()
+                return ""
+
+            cursor = conn.execute(
+                "SELECT encrypted_value FROM project_keys WHERE project_id = ? AND key_name = ?",
+                (row["id"], key_name)
+            )
+            key_row = cursor.fetchone()
+            conn.close()
+
+            if not key_row:
+                return ""
+
+            fernet = _get_fernet()
+            return fernet.decrypt(key_row["encrypted_value"].encode()).decode()
+        except Exception as e:
+            logger.error(f"Key decrypt hatası: {e}")
+            return ""
+
+    def delete_project_key(self, project_name: str, key_name: str) -> str:
+        """Projeden key siler."""
+        try:
+            conn = get_connection()
+            cursor = conn.execute(
+                "SELECT id FROM projects WHERE chat_id = ? AND name = ?",
+                (self.chat_id, project_name)
+            )
+            row = cursor.fetchone()
+            if not row:
+                conn.close()
+                return f"❌ '{project_name}' projesi bulunamadı."
+
+            conn.execute(
+                "DELETE FROM project_keys WHERE project_id = ? AND key_name = ?",
+                (row["id"], key_name)
+            )
+            conn.commit()
+            conn.close()
+            return f"✅ Key silindi: **{key_name}** ← Proje: **{project_name}**"
+        except Exception as e:
+            return f"❌ Silme hatası: {str(e)}"
 
     def set_active_project(self, name: str) -> str:
         """Aktif projeyi ayarlar."""

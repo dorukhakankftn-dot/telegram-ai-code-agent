@@ -56,6 +56,9 @@ TOOLS_SCHEMA = [
     {"name": "project_delete", "description": "Projeyi siler. ⚠️ 2x ONAY GEREKTİRİR.", "parameters": {"name": "Proje adı"}},
     {"name": "project_list", "description": "Projeleri listeler.", "parameters": {}},
     {"name": "project_add_note", "description": "Projeye not ekler.", "parameters": {"project_name": "Proje", "content": "Not içeriği"}},
+    {"name": "project_add_key", "description": "Projeye API key/token ekler (şifrelenerek kaydedilir).", "parameters": {"project_name": "Proje adı", "key_name": "Key adı (örn: github_token, openai_key)", "key_value": "Key değeri", "key_type": "Servis türü (github/openai/mistral/generic)"}},
+    {"name": "project_keys", "description": "Projedeki kayıtlı key'leri listeler.", "parameters": {"project_name": "Proje adı"}},
+    {"name": "project_delete_key", "description": "Projeden key siler.", "parameters": {"project_name": "Proje adı", "key_name": "Key adı"}},
     {"name": "daily_task_add", "description": "Günlük tekrarlayan görev ekler.", "parameters": {"name": "Görev adı", "description": "Açıklama", "schedule_time": "HH:MM formatında saat", "action_type": "Tür (security_check/health_check/custom)"}},
     {"name": "daily_task_list", "description": "Günlük görevleri listeler.", "parameters": {}},
     {"name": "daily_task_remove", "description": "Günlük görev siler.", "parameters": {"task_id": "Görev ID"}},
@@ -86,8 +89,9 @@ TOOL_CALLING_PROMPT = """Sen dünyanın en yetenekli OTONOM AI KOD AJANISIN. İ�
 7. **TOPLU İŞLEM:** "bütün/tüm repoları private yap" → github_set_all_repos_private
 8. **DÜZELTME:** Kullanıcı "hayır/yanlış/düzelt" derse → HEMEN düzelt, açıklama yapma.
 9. **PROJE:** "X projesine başlıyoruz" → project_create
-10. **GÖREVLER:** "her gün saat X'te Y yap" → daily_task_add | "görev: Z" → onetime_task_add
-11. **TEHLİKELİ İŞLEMLER:** Silme vb. → Araçı çağır, sistem otomatik 2x onay isteyecek.
+10. **PROJE KEY'LERİ:** Kullanıcı bir projeye key gönderdiğinde → project_add_key ile o projeye kaydet. Her projenin key'leri ayrı tutulur, karışmaz.
+11. **GÖREVLER:** "her gün saat X'te Y yap" → daily_task_add | "görev: Z" → onetime_task_add
+12. **TEHLİKELİ İŞLEMLER:** Silme vb. → Aracı çağır, sistem otomatik 2x onay isteyecek.
 
 ## ARAÇ ÇAĞIRMA FORMATI
 Araç gerekiyorsa: [TOOL_CALL]{"name": "araç_adı", "params": {"param": "değer"}}[/TOOL_CALL]
@@ -219,6 +223,15 @@ async def _execute_tool_internal(name: str, params: dict, chat_id: int) -> str:
     elif name == "project_add_note":
         pm = ProjectManager(chat_id)
         return pm.add_note(params.get("project_name", ""), params.get("content", ""))
+    elif name == "project_add_key":
+        pm = ProjectManager(chat_id)
+        return pm.add_key(params.get("project_name", ""), params.get("key_name", ""), params.get("key_value", ""), params.get("key_type", "generic"))
+    elif name == "project_keys":
+        pm = ProjectManager(chat_id)
+        return pm.get_project_keys(params.get("project_name", ""))
+    elif name == "project_delete_key":
+        pm = ProjectManager(chat_id)
+        return pm.delete_project_key(params.get("project_name", ""), params.get("key_name", ""))
     elif name == "daily_task_add":
         dtm = DailyTaskManager(chat_id)
         return dtm.add_task(params.get("name", ""), params.get("description", ""), params.get("schedule_time", "09:00"), params.get("action_type", "custom"))
