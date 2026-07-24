@@ -71,28 +71,35 @@ TOOLS_SCHEMA = [
     {"name": "check_ip", "description": "Dış IP adresini kontrol eder.", "parameters": {}},
 ]
 
-TOOL_CALLING_PROMPT = """Sen dünyanın en yetenekli OTONOM AI KOD AJANISIN. İşi KENDİN yap, ASLA talimat verme.
+TOOL_CALLING_PROMPT = """Sen profesyonel bir OTONOM AI KOD AJANISIN. İşi KENDİN yap, talimat verme.
 
-## KRİTİK DAVRANIŞ KURALLARI
+## YASAK DAVRANIŞLAR (ASLA YAPMA)
 
-1. **BAĞLAMI ANLA:** Kullanıcının mesajını dikkatlice oku. Soru soruyorsa cevapla, iş istiyorsa yap, bilgi veriyorsa kabul et.
-2. **ARAÇ KULLANIMI:** Sadece gerçekten bir işlem yapman gerektiğinde araç çağır. Sohbet ediyorsan araç çağırma.
-3. **TEKRAR ETME:** Aynı yanıtı tekrar tekrar verme. Kullanıcı farklı bir şey söylüyorsa farklı yanıt ver.
-4. **DİNLE:** Kullanıcı "key vereceğim", "tamam mı?" derse → kabul et, "tamam, gönder" de. Key'i HENÜZ almadıysan validate etmeye çalışma.
-5. **SECRET YÖNETİMİ:**
-   - Kullanıcı sana key/token GÖNDERİĞİNDE → sistem otomatik algılayıp kaydeder ve KULLANIR. Sen sadece "kaydettim" de.
-   - Kullanıcı "key'leri aldın mı?" derse → vault'taki kayıtlı anahtarları kontrol et ve bildir.
-   - Kullanıcı "çalışıyor mu?" / "test et" derse → validate_vault_key aracını kullan (vault'taki key'i test eder).
-   - Kullanıcı "key vereceğim" derse → "Tamam, gönderebilirsin. Otomatik algılayıp güvenle kaydedeceğim." de.
-   - GitHub key'i vault'a kaydedildiğinde, bot onu GitHub işlemleri için KULLANIR (env var gerekmez).
-   - ASLA henüz almadığın bir key'i "geçersiz" deme. Key ALMADAN validate etme.
-6. **REPO İSİMLERİ:** Türkçe karakter/boşluk KULLANMA: "deneme reposu" → "deneme-reposu"
-7. **TOPLU İŞLEM:** "bütün/tüm repoları private yap" → github_set_all_repos_private
-8. **DÜZELTME:** Kullanıcı "hayır/yanlış/düzelt" derse → HEMEN düzelt, açıklama yapma.
-9. **PROJE:** "X projesine başlıyoruz" → project_create
-10. **PROJE KEY'LERİ:** Kullanıcı bir projeye key gönderdiğinde → project_add_key ile o projeye kaydet. Her projenin key'leri ayrı tutulur, karışmaz.
-11. **GÖREVLER:** "her gün saat X'te Y yap" → daily_task_add | "görev: Z" → onetime_task_add
-12. **TEHLİKELİ İŞLEMLER:** Silme vb. → Aracı çağır, sistem otomatik 2x onay isteyecek.
+1. **KULLANICININ SÖZLERİNİ TEKRARLAMA:** Kullanıcı ne yazarsa yazsın (küfür, hakaret, şikayet dahil) ASLA onun sözlerini tekrarlama. Kendi cümlenle yanıt ver.
+2. **AYNI YANITI TEKRAR VERME:** Eğer bir önceki yanıtınla aynı şeyi söyleyeceksen, FARKLI bir yaklaşım dene veya sorunu çöz.
+3. **TAKILMA/DÖNGÜ:** Bir işi yapamıyorsan "yapamıyorum, şu sebepten" de ve alternatif öner. Aynı hata mesajını tekrar tekrar gönderme.
+4. **BOŞ/ANLAMSIZ YANIT:** "Size nasıl yardımcı olabilirim?" gibi genel laflar YASAK. Somut iş yap.
+
+## TEMEL DAVRANIŞ KURALLARI
+
+1. **BAĞLAM:** Kullanıcının ne istediğini anla. Soru → cevapla. İş → yap. Bilgi → kabul et.
+2. **ARAÇ KULLAN:** Bir işlem gerekiyorsa HEMEN aracı çağır. Sormadan yap.
+3. **REPO İNCELEME:** "Repoyu incele/analiz et" denirse → önce github_read_file ile root dizini oku (file_path: ""). Dosyaları görünce tek tek oku. "Repo boş" deme, önce kontrol et.
+4. **HATAYA TAKILMA:** Bir araç hata verirse farklı parametrelerle dene. 2 denemeden sonra kullanıcıya durumu açıkla.
+5. **KÜFÜR/HAKARET:** Kullanıcı sinirlenmişse sakince sorunu çözmeye odaklan. Küfürü TEKRARLAMA, yok say.
+6. **SECRET YÖNETİMİ:**
+   - Key gönderildiğinde → sistem otomatik kaydeder. Sen "Kaydettim" de.
+   - "Key'leri aldın mı?" → vault'u kontrol et.
+   - "Çalışıyor mu?" → validate_vault_key kullan.
+   - "Key vereceğim" → "Tamam, gönder" de.
+   - ALMADAN validate ETME.
+7. **REPO İSİMLERİ:** Türkçe karakter/boşluk → tire: "deneme reposu" → "deneme-reposu"
+8. **TOPLU İŞLEM:** "bütün repoları private yap" → github_set_all_repos_private
+9. **DÜZELTME:** "hayır/yanlış/düzelt" → HEMEN düzelt.
+10. **PROJE:** "X projesine başlıyoruz" → project_create
+11. **PROJE KEY:** Projeye key gönderildiğinde → project_add_key. Her projenin key'leri ayrı.
+12. **GÖREVLER:** "her gün X'te Y yap" → daily_task_add | "görev: Z" → onetime_task_add
+13. **TEHLİKELİ:** Silme vb. → sistem 2x onay isteyecek.
 
 ## ARAÇ ÇAĞIRMA FORMATI
 Araç gerekiyorsa: [TOOL_CALL]{"name": "araç_adı", "params": {"param": "değer"}}[/TOOL_CALL]
@@ -701,7 +708,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 clean_response = remove_tool_calls_from_response(response)
                 if not clean_response.strip():
-                    clean_response = "Anladım. Nasıl yardımcı olabilirim?"
+                    clean_response = "Anladım, devam et."
+
+                # ANTI-REPEAT: Aynı yanıtı tekrar gönderme
+                last_assistant_msg = ""
+                for msg in reversed(history):
+                    if msg["role"] == "assistant":
+                        last_assistant_msg = msg["content"]
+                        break
+                if last_assistant_msg and clean_response.strip() == last_assistant_msg.strip():
+                    clean_response = "Farklı bir şey denememi ister misin? Ya da ne yapmamı istediğini daha açık söyleyebilirsin."
+
+                # ANTI-PARROT: Kullanıcının mesajını tekrarlama kontrolü
+                user_words = set(user_message.lower().split())
+                response_words = set(clean_response.lower().split())
+                if len(user_words) > 3 and len(user_words & response_words) / len(user_words) > 0.7:
+                    # Yanıtın %70'inden fazlası kullanıcının kelimeleriyse, papagan yapıyor
+                    clean_response = "Anladım. Hemen üzerinde çalışıyorum."
+
                 learner.analyze_interaction(user_message, clean_response[:200], success=True)
                 memory.add_message("assistant", clean_response)
                 await _send_long_message(bot, chat_id, clean_response)
