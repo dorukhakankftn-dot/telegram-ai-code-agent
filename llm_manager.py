@@ -1,17 +1,21 @@
 """
-LLM Manager - Mistral API Çift Beyin & Key Rotasyonu.
-İki API anahtarını havuz olarak yönetir, rate limit durumunda otomatik geçiş yapar.
+LLM Manager - Mistral API 4-Key Load Balancer + Vision (Pixtral) desteği.
+4 API anahtarını havuz olarak yönetir, rate limit durumunda otomatik geçiş yapar.
 """
 import httpx
 import asyncio
 import time
+import base64
 import logging
 from typing import List, Dict, Optional
 from config import (
     MISTRAL_API_KEY_1,
     MISTRAL_API_KEY_2,
+    MISTRAL_API_KEY_3,
+    MISTRAL_API_KEY_4,
     MISTRAL_BASE_URL,
     MISTRAL_MODEL,
+    MISTRAL_VISION_MODEL,
 )
 
 logger = logging.getLogger(__name__)
@@ -19,33 +23,27 @@ logger = logging.getLogger(__name__)
 
 class MistralLoadBalancer:
     """
-    İki Mistral API anahtarını yöneten load balancer.
-    Rate limit veya hata durumunda otomatik olarak diğer anahtara geçer.
+    4 Mistral API anahtarını yöneten load balancer.
+    Rate limit veya hata durumunda otomatik olarak sonraki anahtara geçer.
     """
 
     def __init__(self):
         self.keys = []
-        if MISTRAL_API_KEY_1:
-            self.keys.append({
-                "key": MISTRAL_API_KEY_1,
-                "name": "KEY_1",
-                "blocked_until": 0,
-                "request_count": 0,
-                "error_count": 0,
-            })
-        if MISTRAL_API_KEY_2:
-            self.keys.append({
-                "key": MISTRAL_API_KEY_2,
-                "name": "KEY_2",
-                "blocked_until": 0,
-                "request_count": 0,
-                "error_count": 0,
-            })
+        for i, key in enumerate([MISTRAL_API_KEY_1, MISTRAL_API_KEY_2, MISTRAL_API_KEY_3, MISTRAL_API_KEY_4], 1):
+            if key:
+                self.keys.append({
+                    "key": key,
+                    "name": f"KEY_{i}",
+                    "blocked_until": 0,
+                    "request_count": 0,
+                    "error_count": 0,
+                })
 
         if not self.keys:
             raise ValueError("En az bir MISTRAL_API_KEY tanımlanmalıdır!")
 
         self.current_index = 0
+        logger.info(f"🔑 Load Balancer: {len(self.keys)} anahtar aktif.")
 
     def _get_available_key(self) -> Optional[Dict]:
         """Kullanılabilir bir anahtar döndürür."""
@@ -58,17 +56,15 @@ class MistralLoadBalancer:
                 self.current_index = idx
                 return key_info
 
-        # Tüm anahtarlar bloklanmışsa, en erken açılacak olanı bekle
+        # Tüm anahtarlar bloklanmışsa, en erken açılacak olanı döndür
         earliest = min(self.keys, key=lambda k: k["blocked_until"])
-        wait_time = earliest["blocked_until"] - now
-        logger.warning(f"Tüm anahtarlar bloklu. {wait_time:.1f}s bekleniyor...")
         return earliest
 
     def _block_key(self, key_info: Dict, duration: int = 60):
         """Anahtarı belirli süre bloklar."""
         key_info["blocked_until"] = time.time() + duration
         key_info["error_count"] += 1
-        logger.warning(f"{key_info['name']} bloklandı ({duration}s). Hata sayısı: {key_info['error_count']}")
+        logger.warning(f"🔴 {key_info['name']} bloklandı ({duration}s). Sonraki anahtara geçiliyor.")
         self.current_index = (self.current_index + 1) % len(self.keys)
 
     async def chat_completion(
@@ -76,20 +72,22 @@ class MistralLoadBalancer:
         messages: List[Dict],
         temperature: float = 0.3,
         max_tokens: int = 4096,
+        model: str = None,
     ) -> str:
         """
         Mistral API'ye chat completion isteği gönderir.
         Rate limit durumunda otomatik key rotasyonu yapar.
-        Messages zaten system prompt içermeli.
         """
+        use_model = model or MISTRAL_MODEL
         last_error = None
-        max_retries = len(self.keys) * 2
+        max_retries = len(self.keys) * 2 + 1
 
         for attempt in range(max_retries):
             key_info = self._get_available_key()
             if not key_info:
                 raise Exception("Kullanılabilir API anahtarı bulunamadı!")
 
+            # Bloklu ise bekle
             wait_time = key_info["blocked_until"] - time.time()
             if wait_time > 0:
                 await asyncio.sleep(min(wait_time, 30))
@@ -103,7 +101,7 @@ class MistralLoadBalancer:
                             "Content-Type": "application/json",
                         },
                         json={
-                            "model": MISTRAL_MODEL,
+                            "model": use_model,
                             "messages": messages,
                             "temperature": temperature,
                             "max_tokens": max_tokens,
@@ -118,25 +116,24 @@ class MistralLoadBalancer:
                     elif response.status_code == 429:
                         retry_after = int(response.headers.get("Retry-After", 60))
                         self._block_key(key_info, retry_after)
-                        logger.warning(f"Rate limit! {key_info['name']} -> sonraki anahtar.")
                         continue
 
                     elif response.status_code in (401, 403):
                         self._block_key(key_info, 3600)
-                        logger.error(f"Geçersiz anahtar: {key_info['name']}")
+                        logger.error(f"❌ Geçersiz anahtar: {key_info['name']}")
                         continue
 
                     else:
                         error_text = response.text
-                        logger.error(f"API hatası ({response.status_code}): {error_text}")
+                        logger.error(f"API hatası ({response.status_code}): {error_text[:200]}")
                         self._block_key(key_info, 30)
-                        last_error = f"API Error {response.status_code}: {error_text}"
+                        last_error = f"API Error {response.status_code}"
                         continue
 
             except httpx.TimeoutException:
-                logger.error(f"Timeout hatası - {key_info['name']}")
+                logger.error(f"⏱️ Timeout - {key_info['name']}")
                 self._block_key(key_info, 15)
-                last_error = "İstek zaman aşımına uğradı"
+                last_error = "Timeout"
                 continue
 
             except Exception as e:
@@ -145,7 +142,47 @@ class MistralLoadBalancer:
                 last_error = str(e)
                 continue
 
-        raise Exception(f"Tüm denemeler başarısız oldu. Son hata: {last_error}")
+        raise Exception(f"Tüm denemeler başarısız. Son hata: {last_error}")
+
+    async def vision_completion(
+        self,
+        text_prompt: str,
+        image_url: str = None,
+        image_base64: str = None,
+        temperature: float = 0.3,
+        max_tokens: int = 4096,
+    ) -> str:
+        """
+        Pixtral modeli ile görsel analizi yapar.
+        image_url veya image_base64'ten birini alır.
+        """
+        content = []
+
+        # Metin ekle
+        content.append({"type": "text", "text": text_prompt})
+
+        # Görsel ekle
+        if image_url:
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": image_url}
+            })
+        elif image_base64:
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}
+            })
+
+        messages = [
+            {"role": "user", "content": content}
+        ]
+
+        return await self.chat_completion(
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            model=MISTRAL_VISION_MODEL,
+        )
 
     def get_status(self) -> Dict:
         """Load balancer durumunu döndürür."""
@@ -153,6 +190,7 @@ class MistralLoadBalancer:
         status = {
             "active_keys": len(self.keys),
             "current_key": self.keys[self.current_index]["name"] if self.keys else None,
+            "total_requests": sum(k["request_count"] for k in self.keys),
             "keys": []
         }
         for key_info in self.keys:

@@ -15,6 +15,8 @@ import uvicorn
 from telegram import Update
 from telegram_bot import create_bot_application
 from memory import init_database
+from learning import init_learning_tables
+from task_manager import init_task_tables
 from config import PORT, TELEGRAM_BOT_TOKEN
 
 # Logging yapılandırması
@@ -38,6 +40,8 @@ async def lifespan(app: FastAPI):
 
     # Veritabanını başlat
     init_database()
+    init_learning_tables()
+    init_task_tables()
     logger.info("✅ Veritabanı hazır.")
 
     # Bot uygulamasını oluştur
