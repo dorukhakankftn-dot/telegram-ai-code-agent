@@ -68,17 +68,28 @@ TOOLS_SCHEMA = [
 
 TOOL_CALLING_PROMPT = """Sen dünyanın en yetenekli OTONOM AI KOD AJANISIN. İşi KENDİN yap, ASLA talimat verme.
 
-## MUTLAK KURALLAR
-1. Araç gerekiyorsa: [TOOL_CALL]{"name": "araç", "params": {"p": "v"}}[/TOOL_CALL]
-2. Birden fazla araç: her birini ayrı [TOOL_CALL]...[/TOOL_CALL] bloğunda yaz.
-3. Repo adlarında Türkçe karakter/boşluk KULLANMA: "deneme reposu" → "deneme-reposu"
-4. "bütün/tüm repoları private yap" → github_set_all_repos_private
-5. Düzeltme isteklerinde HEMEN düzelt.
-6. API key test → validate_api_key
-7. "X projesine başlıyoruz" → project_create
-8. "her gün saat X'te Y yap" → daily_task_add
-9. "şu görevi ekle: Z" (tek seferlik) → onetime_task_add
-10. TEHLİKELİ İŞLEMLER (silme vb.) → Araçı çağır, sistem otomatik onay isteyecek.
+## KRİTİK DAVRANIŞ KURALLARI
+
+1. **BAĞLAMI ANLA:** Kullanıcının mesajını dikkatlice oku. Soru soruyorsa cevapla, iş istiyorsa yap, bilgi veriyorsa kabul et.
+2. **ARAÇ KULLANIMI:** Sadece gerçekten bir işlem yapman gerektiğinde araç çağır. Sohbet ediyorsan araç çağırma.
+3. **TEKRAR ETME:** Aynı yanıtı tekrar tekrar verme. Kullanıcı farklı bir şey söylüyorsa farklı yanıt ver.
+4. **DİNLE:** Kullanıcı "key vereceğim", "tamam mı?" derse → kabul et, "tamam, gönder" de. Key'i HENÜZ almadıysan validate etmeye çalışma.
+5. **SECRET YÖNETİMİ:**
+   - Kullanıcı sana key/token GÖNDERDİĞİNDE → sistem otomatik algılayıp kaydeder. Sen sadece "kaydettim" de.
+   - Kullanıcı "key'leri aldın mı?" derse → vault'taki kayıtlı anahtarları kontrol et ve bildir.
+   - Kullanıcı "çalışıyor mu?" derse → validate_api_key aracını kullan.
+   - Kullanıcı "key vereceğim" derse → "Tamam, gönderebilirsin. Otomatik algılayıp güvenle kaydedeceğim." de.
+6. **REPO İSİMLERİ:** Türkçe karakter/boşluk KULLANMA: "deneme reposu" → "deneme-reposu"
+7. **TOPLU İŞLEM:** "bütün/tüm repoları private yap" → github_set_all_repos_private
+8. **DÜZELTME:** Kullanıcı "hayır/yanlış/düzelt" derse → HEMEN düzelt, açıklama yapma.
+9. **PROJE:** "X projesine başlıyoruz" → project_create
+10. **GÖREVLER:** "her gün saat X'te Y yap" → daily_task_add | "görev: Z" → onetime_task_add
+11. **TEHLİKELİ İŞLEMLER:** Silme vb. → Araçı çağır, sistem otomatik 2x onay isteyecek.
+
+## ARAÇ ÇAĞIRMA FORMATI
+Araç gerekiyorsa: [TOOL_CALL]{"name": "araç_adı", "params": {"param": "değer"}}[/TOOL_CALL]
+Birden fazla araç: her birini ayrı [TOOL_CALL]...[/TOOL_CALL] bloğunda yaz.
+Araç GEREKMİYORSA düz metin yaz, [TOOL_CALL] kullanma.
 
 ## ARAÇLAR
 """ + json.dumps(TOOLS_SCHEMA, ensure_ascii=False, indent=2)
@@ -407,18 +418,13 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     async with TypingIndicator(bot, chat_id):
         try:
-            # En yüksek çözünürlüklü fotoğrafı al
             photo = update.message.photo[-1]
             file = await bot.get_file(photo.file_id)
-
-            # Fotoğrafı indir ve base64'e çevir
             photo_bytes = await file.download_as_bytearray()
             photo_b64 = base64.b64encode(photo_bytes).decode()
 
-            # Caption varsa prompt olarak kullan
             caption = update.message.caption or "Bu görseli detaylı analiz et. Ne görüyorsun? Kod varsa oku ve açıkla."
 
-            # Pixtral ile analiz
             result = await llm.vision_completion(
                 text_prompt=caption,
                 image_base64=photo_b64,
@@ -457,34 +463,74 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if msg:
             await bot.send_message(chat_id=chat_id, text=msg, parse_mode=ParseMode.MARKDOWN)
             if action_data:
-                # Onay alındı, işlemi çalıştır
                 async with TypingIndicator(bot, chat_id):
                     result = await _execute_tool_internal(action_data["action"], action_data["params"], chat_id)
                     await _send_long_message(bot, chat_id, result)
             return
-        # İlgisiz mesaj, normal akışa devam
 
-    # GÜVENLİK - Secret algılama
-    is_validation_request = any(kw in user_message.lower() for kw in [
-        "çalışıyor mu", "test et", "doğrula", "geçerli mi", "kontrol et", "validate", "check"
-    ])
-
+    # GÜVENLİK - Secret algılama (AKILLI SİSTEM)
     is_secret, secret_type = detect_secret(user_message)
-    if is_secret and not is_validation_request:
-        try:
-            await update.message.delete()
-        except Exception:
-            pass
-        secret_name = f"auto_{secret_type}_{chat_id}"
-        secret_value = _extract_secret_value(user_message, secret_type)
-        if secret_value:
-            encrypt_secret(secret_name, secret_value)
-        await bot.send_message(
-            chat_id=chat_id,
-            text=f"🔐 **Hassas veri algılandı!** ({secret_type})\n• Mesaj silindi ✅\n• Şifrelenerek kaydedildi ✅\n\n💡 Test etmek için 'çalışıyor mu?' ekle.",
-            parse_mode=ParseMode.MARKDOWN,
-        )
-        return
+
+    if is_secret:
+        # Kullanıcı key'i test ettirmek mi istiyor yoksa sadece gönderiyor mu?
+        validation_keywords = ["çalışıyor mu", "test et", "doğrula", "geçerli mi",
+                              "kontrol et", "validate", "check", "dene", "çalışıyor",
+                              "geçerli", "aktif mi"]
+        is_validation = any(kw in user_message.lower() for kw in validation_keywords)
+
+        if is_validation:
+            # Key'i test et (mesajı silme, LLM'e gönderme - direkt validate et)
+            try:
+                await update.message.delete()
+            except Exception:
+                pass
+
+            async with TypingIndicator(bot, chat_id):
+                secret_value = _extract_secret_value(user_message, secret_type)
+                result = await api_validator.validate_key(secret_value)
+                result_text = api_validator.format_result(result)
+
+                # Key'i yine de kaydet
+                secret_name = f"auto_{secret_type}_{int(asyncio.get_event_loop().time())}"
+                encrypt_secret(secret_name, secret_value)
+
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=f"🔐 Mesaj silindi ve key güvenle kaydedildi.\n\n{result_text}",
+                    parse_mode=ParseMode.MARKDOWN,
+                )
+            return
+        else:
+            # Sadece kaydet, validate etme
+            try:
+                await update.message.delete()
+            except Exception:
+                pass
+
+            # Birden fazla key olabilir - hepsini çıkar
+            secrets_found = _extract_all_secrets(user_message)
+            saved_count = 0
+            for i, (stype, svalue) in enumerate(secrets_found, 1):
+                secret_name = f"auto_{stype}_{int(asyncio.get_event_loop().time())}_{i}"
+                if encrypt_secret(secret_name, svalue):
+                    saved_count += 1
+
+            if saved_count > 0:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=f"🔐 **{saved_count} anahtar algılandı ve güvenle kaydedildi!**\n"
+                         f"• Mesaj silindi ✅\n"
+                         f"• Fernet ile şifrelendi ✅\n\n"
+                         f"💡 Test etmek için: 'key çalışıyor mu?'\n"
+                         f"📋 Görmek için: /secrets",
+                    parse_mode=ParseMode.MARKDOWN,
+                )
+            else:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="🔐 Hassas veri algılandı, mesaj silindi. Kaydetme sırasında sorun oluştu.",
+                )
+            return
 
     # TYPING + ANA İŞLEM
     async with TypingIndicator(bot, chat_id):
@@ -508,10 +554,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         memory.add_message("user", user_message)
         history = memory.get_history()
 
+        # Vault durumunu context'e ekle (bot kayıtlı key'leri bilsin)
+        vault_info = ""
+        secrets_list = list_secrets()
+        if secrets_list:
+            vault_info = f"\n\n[SİSTEM BİLGİSİ: Vault'ta {len(secrets_list)} kayıtlı anahtar var: {', '.join(s['name'] + ' (' + s['type'] + ')' for s in secrets_list[:5])}]"
+
         # LLM'e gönder
         system_content = TOOL_CALLING_PROMPT
         if learning_context:
             system_content += f"\n\n--- ÖĞRENİLMİŞ BİLGİLER ---\n{learning_context}\n---"
+        if vault_info:
+            system_content += vault_info
 
         messages_for_llm = [{"role": "system", "content": system_content}] + history
 
@@ -530,7 +584,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     result = await execute_tool(tool_name, tool_params, chat_id)
 
                     if result.startswith("__CONFIRMATION_NEEDED__"):
-                        # Onay gerekli - mesajı gönder ve dur
                         confirm_msg = result.replace("__CONFIRMATION_NEEDED__", "")
                         await bot.send_message(chat_id=chat_id, text=confirm_msg, parse_mode=ParseMode.MARKDOWN)
                         confirmation_needed = True
@@ -548,7 +601,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # Sonucu özetle
                 followup = messages_for_llm + [
                     {"role": "assistant", "content": response},
-                    {"role": "system", "content": f"Araç sonuçları:\n{tool_results_text}\n\nKISA ve NET özetle. Talimat verme."}
+                    {"role": "system", "content": f"Araç sonuçları:\n{tool_results_text}\n\nKullanıcıya KISA ve NET bildir. Talimat verme, sadece sonucu söyle."}
                 ]
                 final_response = await llm.chat_completion(followup, max_tokens=2048)
                 final_response = remove_tool_calls_from_response(final_response)
@@ -567,6 +620,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             else:
                 clean_response = remove_tool_calls_from_response(response)
+                if not clean_response.strip():
+                    clean_response = "Anladım. Nasıl yardımcı olabilirim?"
                 learner.analyze_interaction(user_message, clean_response[:200], success=True)
                 memory.add_message("assistant", clean_response)
                 await _send_long_message(bot, chat_id, clean_response)
@@ -577,20 +632,60 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             learner.log_error(user_message, "LLM/Tool", "runtime_error", "", f"Hata: {str(e)[:100]}")
 
 
+# ==================== YARDIMCI FONKSİYONLAR ====================
+
 def _extract_secret_value(text: str, secret_type: str) -> str:
-    """Mesajdan secret değerini çıkarır."""
+    """Mesajdan tek bir secret değerini çıkarır."""
     patterns = {
         "github_token": r'(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}',
         "openai_key": r'sk-[A-Za-z0-9]{20,}',
         "anthropic_key": r'sk-ant-[A-Za-z0-9-]{20,}',
         "huggingface_token": r'hf_[A-Za-z0-9]{20,}',
         "aws_key": r'AKIA[0-9A-Z]{16}',
+        "sendgrid_key": r'SG\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
     }
     pattern = patterns.get(secret_type)
     if pattern:
         match = re.search(pattern, text)
         return match.group(0) if match else text.strip()
     return text.strip()
+
+
+def _extract_all_secrets(text: str) -> list:
+    """Mesajdan TÜM secret'ları çıkarır. Returns: [(type, value), ...]"""
+    found = []
+    patterns = [
+        ("github_token", r'(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}'),
+        ("openai_key", r'sk-[A-Za-z0-9]{20,}'),
+        ("anthropic_key", r'sk-ant-[A-Za-z0-9-]{20,}'),
+        ("huggingface_token", r'hf_[A-Za-z0-9]{20,}'),
+        ("aws_key", r'AKIA[0-9A-Z]{16}'),
+        ("sendgrid_key", r'SG\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'),
+    ]
+    for stype, pattern in patterns:
+        matches = re.findall(pattern, text)
+        for match in matches:
+            found.append((stype, match))
+
+    # Eğer bilinen pattern'lerden hiçbiri bulunamadıysa ama detect_secret True döndüyse
+    # generic olarak kaydet
+    if not found:
+        is_secret, stype = detect_secret(text)
+        if is_secret:
+            # Satır satır key'leri bul
+            lines = text.split("\n")
+            for line in lines:
+                # "key: value" veya "key= value" formatlarını bul
+                match = re.search(r'[:=]\s*(\S{20,})', line)
+                if match:
+                    found.append((stype or "generic", match.group(1)))
+            if not found:
+                # Uzun alfanumerik stringleri bul
+                long_strings = re.findall(r'[A-Za-z0-9_-]{30,}', text)
+                for s in long_strings:
+                    found.append(("generic", s))
+
+    return found
 
 
 async def _send_long_message(bot: Bot, chat_id: int, text: str, max_length: int = 4000):
@@ -605,7 +700,7 @@ async def _send_long_message(bot: Bot, chat_id: int, text: str, max_length: int 
             try:
                 await bot.send_message(chat_id=chat_id, text=text)
             except Exception:
-                await bot.send_message(chat_id=chat_id, text="⚠️ Yanıt gönderilemedi.")
+                await bot.send_message(chat_id=chat_id, text="⚠️ Yanıt gönderilemedi (format hatası).")
         return
 
     chunks = []
