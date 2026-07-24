@@ -62,6 +62,7 @@ TOOLS_SCHEMA = [
     {"name": "onetime_task_add", "description": "Tek seferlik görev ekler (tamamlanınca silinir).", "parameters": {"name": "Görev adı", "description": "Açıklama", "priority": "1-10 (varsayılan: 5)"}},
     {"name": "onetime_task_list", "description": "Tek seferlik görevleri listeler.", "parameters": {}},
     {"name": "onetime_task_complete", "description": "Tek seferlik görevi tamamlar ve siler.", "parameters": {"task_id": "Görev ID", "result": "Sonuç"}},
+    {"name": "validate_vault_key", "description": "Vault'taki kayıtlı key'i test eder.", "parameters": {"name": "Key adı (opsiyonel, boş bırakılırsa ilk key'i test eder)"}},
     {"name": "security_report", "description": "Güvenlik raporu oluşturur.", "parameters": {}},
     {"name": "check_ip", "description": "Dış IP adresini kontrol eder.", "parameters": {}},
 ]
@@ -75,10 +76,12 @@ TOOL_CALLING_PROMPT = """Sen dünyanın en yetenekli OTONOM AI KOD AJANISIN. İ�
 3. **TEKRAR ETME:** Aynı yanıtı tekrar tekrar verme. Kullanıcı farklı bir şey söylüyorsa farklı yanıt ver.
 4. **DİNLE:** Kullanıcı "key vereceğim", "tamam mı?" derse → kabul et, "tamam, gönder" de. Key'i HENÜZ almadıysan validate etmeye çalışma.
 5. **SECRET YÖNETİMİ:**
-   - Kullanıcı sana key/token GÖNDERDİĞİNDE → sistem otomatik algılayıp kaydeder. Sen sadece "kaydettim" de.
+   - Kullanıcı sana key/token GÖNDERİĞİNDE → sistem otomatik algılayıp kaydeder ve KULLANIR. Sen sadece "kaydettim" de.
    - Kullanıcı "key'leri aldın mı?" derse → vault'taki kayıtlı anahtarları kontrol et ve bildir.
-   - Kullanıcı "çalışıyor mu?" derse → validate_api_key aracını kullan.
+   - Kullanıcı "çalışıyor mu?" / "test et" derse → validate_vault_key aracını kullan (vault'taki key'i test eder).
    - Kullanıcı "key vereceğim" derse → "Tamam, gönderebilirsin. Otomatik algılayıp güvenle kaydedeceğim." de.
+   - GitHub key'i vault'a kaydedildiğinde, bot onu GitHub işlemleri için KULLANIR (env var gerekmez).
+   - ASLA henüz almadığın bir key'i "geçersiz" deme. Key ALMADAN validate etme.
 6. **REPO İSİMLERİ:** Türkçe karakter/boşluk KULLANMA: "deneme reposu" → "deneme-reposu"
 7. **TOPLU İŞLEM:** "bütün/tüm repoları private yap" → github_set_all_repos_private
 8. **DÜZELTME:** Kullanıcı "hayır/yanlış/düzelt" derse → HEMEN düzelt, açıklama yapma.
@@ -194,7 +197,15 @@ async def _execute_tool_internal(name: str, params: dict, chat_id: int) -> str:
     elif name == "code_analyze":
         return code_tool.analyze_code(params.get("code", ""), params.get("language", "python"))
     elif name == "validate_api_key":
-        result = await api_validator.validate_key(params.get("key", ""), params.get("service"))
+        key = params.get("key", "")
+        if key.lower() in ["vault", "kayıtlı", "saved", ""]:
+            # Vault'taki key'i test et
+            result = await api_validator.validate_from_vault(params.get("service"))
+        else:
+            result = await api_validator.validate_key(key, params.get("service"))
+        return api_validator.format_result(result)
+    elif name == "validate_vault_key":
+        result = await api_validator.validate_from_vault(params.get("name"))
         return api_validator.format_result(result)
     elif name == "project_create":
         pm = ProjectManager(chat_id)

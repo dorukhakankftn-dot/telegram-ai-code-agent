@@ -395,6 +395,62 @@ class APIValidator:
             }
 
     @staticmethod
+    async def validate_from_vault(secret_name: str = None) -> Dict:
+        """
+        Vault'taki key'i test eder.
+        secret_name verilmezse vault'taki ilk key'i test eder.
+        """
+        try:
+            from security import list_secrets, decrypt_secret
+            secrets = list_secrets()
+            if not secrets:
+                return {
+                    "valid": False,
+                    "service": "vault",
+                    "details": "❌ Vault'ta kayıtlı anahtar yok.",
+                    "account_info": ""
+                }
+
+            # İsim verilmişse onu bul
+            target = None
+            if secret_name:
+                for s in secrets:
+                    if secret_name.lower() in s['name'].lower():
+                        target = s
+                        break
+            else:
+                target = secrets[0]
+
+            if not target:
+                return {
+                    "valid": False,
+                    "service": "vault",
+                    "details": f"❌ '{secret_name}' vault'ta bulunamadı.",
+                    "account_info": ""
+                }
+
+            decrypted = decrypt_secret(target['name'])
+            if not decrypted:
+                return {
+                    "valid": False,
+                    "service": "vault",
+                    "details": "❌ Key çözülemedi.",
+                    "account_info": ""
+                }
+
+            result = await APIValidator.validate_key(decrypted)
+            result["details"] = f"[Vault: {target['name']}] " + result["details"]
+            return result
+
+        except Exception as e:
+            return {
+                "valid": False,
+                "service": "vault",
+                "details": f"❌ Vault doğrulama hatası: {str(e)}",
+                "account_info": ""
+            }
+
+    @staticmethod
     def format_result(result: Dict) -> str:
         """Doğrulama sonucunu kullanıcıya gösterilecek formata çevirir."""
         emoji = "✅" if result["valid"] else "❌"

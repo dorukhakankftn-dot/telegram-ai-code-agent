@@ -22,9 +22,29 @@ class GitHubTool:
         self.token = GITHUB_TOKEN
         self.client = Github(self.token) if self.token else None
 
+    def _get_client(self):
+        """Aktif GitHub client'ı döndürür. Env var yoksa vault'tan alır."""
+        if self.client:
+            return self.client
+        # Vault'tan GitHub token ara
+        try:
+            from security import list_secrets, decrypt_secret
+            secrets = list_secrets()
+            for s in secrets:
+                if 'github' in s['name'].lower() or s.get('type') == 'github_token':
+                    token = decrypt_secret(s['name'])
+                    if token:
+                        self.token = token
+                        self.client = Github(token)
+                        return self.client
+        except Exception:
+            pass
+        return None
+
     def _check_auth(self) -> str:
-        if not self.client:
-            return "❌ GitHub token tanımlı değil. GITHUB_TOKEN ortam değişkenini ayarlayın."
+        client = self._get_client()
+        if not client:
+            return "❌ GitHub token bulunamadı. Render'da GITHUB_TOKEN tanımlayın veya Telegram'dan bir GitHub token gönderin."
         return ""
 
     def list_repos(self, username: str = None) -> str:
@@ -34,10 +54,11 @@ class GitHubTool:
             return err
 
         try:
+            client = self._get_client()
             if username:
-                user = self.client.get_user(username)
+                user = client.get_user(username)
             else:
-                user = self.client.get_user()
+                user = client.get_user()
 
             repos = list(user.get_repos(sort="updated", affiliation="owner"))
             result = f"📂 **{user.login}** ({len(repos)} repo):\n\n"
@@ -59,7 +80,7 @@ class GitHubTool:
             return err
 
         try:
-            user = self.client.get_user()
+            user = self._get_client().get_user()
             repo = user.create_repo(
                 name=name,
                 description=description,
@@ -78,7 +99,7 @@ class GitHubTool:
             return err
 
         try:
-            user = self.client.get_user()
+            user = self._get_client().get_user()
             repo = user.get_repo(repo_name)
             repo.delete()
             return f"✅ **{repo_name}** reposu silindi."
@@ -93,7 +114,7 @@ class GitHubTool:
             return err
 
         try:
-            user = self.client.get_user()
+            user = self._get_client().get_user()
             repo = user.get_repo(old_name)
             repo.edit(name=new_name)
             return f"✅ Repo yeniden adlandırıldı: **{old_name}** → **{new_name}**\n🔗 {repo.html_url}"
@@ -108,7 +129,7 @@ class GitHubTool:
             return err
 
         try:
-            user = self.client.get_user()
+            user = self._get_client().get_user()
             repo = user.get_repo(repo_name)
             repo.edit(private=private)
             visibility = "Private 🔒" if private else "Public 🌐"
@@ -124,7 +145,7 @@ class GitHubTool:
             return err
 
         try:
-            user = self.client.get_user()
+            user = self._get_client().get_user()
             repos = list(user.get_repos(affiliation="owner"))
             target = "Private 🔒" if private else "Public 🌐"
 
@@ -167,7 +188,7 @@ class GitHubTool:
             return err
 
         try:
-            user = self.client.get_user()
+            user = self._get_client().get_user()
             repo = user.get_repo(repo_name)
             
             # Önce main dene, yoksa master
@@ -197,7 +218,7 @@ class GitHubTool:
             return err
 
         try:
-            user = self.client.get_user()
+            user = self._get_client().get_user()
             repo = user.get_repo(repo_name)
 
             try:
@@ -228,7 +249,7 @@ class GitHubTool:
             return err
 
         try:
-            repos = self.client.search_repositories(query, sort="stars")
+            repos = self._get_client().search_repositories(query, sort="stars")
             result = f"🔍 '{query}' araması:\n\n"
             for i, repo in enumerate(repos[:limit], 1):
                 result += f"{i}. **{repo.full_name}** ⭐{repo.stargazers_count}\n"
@@ -247,7 +268,7 @@ class GitHubTool:
             return err
 
         try:
-            user = self.client.get_user()
+            user = self._get_client().get_user()
             repo = user.get_repo(repo_name)
             
             info = f"📂 **{repo.name}**\n\n"
