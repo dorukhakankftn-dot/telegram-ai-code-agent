@@ -26,10 +26,10 @@ class ProjectManager:
             .execute()
         return data.data
 
-    async def switch_project(self, project_name_or_id: str) -> dict | None:
+    async def switch_project(self, project_identifier: str) -> dict | None:
         data, count = await supabase_client.table("projects")\
             .select("id,name,description,status")\
-            .or_(f"name.eq.{project_name_or_id},id.eq.{project_name_or_id}")\
+            .or_(f"name.eq.{project_identifier},id.eq.{project_identifier}")\
             .limit(1)\
             .execute()
         
@@ -39,11 +39,12 @@ class ProjectManager:
         return None
 
     async def save_secret(self, project_id: str, key_name: str, value: str):
+        encrypted_value = encryptor.encrypt(value)
         data, count = await supabase_client.table("secrets").insert({
             "id": str(uuid.uuid4()),
             "project_id": project_id,
             "key_name": key_name,
-            "encrypted_value": encryptor.encrypt(value)
+            "encrypted_value": encrypted_value
         }).execute()
         return data.data
 
@@ -94,26 +95,26 @@ class ProjectManager:
             .limit(1)\
             .execute()
         
-        if not data.data:
+        task_id = None
+        if data.data:
+            task_id = data.data[0]["id"]
+        else:
             # If not found by ID, try to find by index (assuming list_tasks order)
             tasks = await self.list_tasks(project_id)
             try:
                 task_index = int(task_identifier) - 1
                 if 0 <= task_index < len(tasks):
                     task_id = tasks[task_index]["id"]
-                else:
-                    return None
             except ValueError:
-                return None # Not a valid ID or number
-        else:
-            task_id = data.data[0]["id"]
-
-        data, count = await supabase_client.table("tasks")\
-            .update({"status": "completed", "completed_at": datetime.datetime.now().isoformat()})\
-            .eq("id", task_id)\
-            .execute()
-        if data.data:
-            return data.data[0]
+                pass # Not a valid ID or number
+        
+        if task_id:
+            data, count = await supabase_client.table("tasks")\
+                .update({"status": "completed", "completed_at": datetime.datetime.now().isoformat()})\
+                .eq("id", task_id)\
+                .execute()
+            if data.data:
+                return data.data[0]
         return None
 
 project_manager = ProjectManager()

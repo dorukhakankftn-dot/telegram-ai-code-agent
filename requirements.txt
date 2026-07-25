@@ -8,3 +8,6 @@ PyGithub==2.2.0
 
 duckduckgo-search==5.3.1
 cryptography==42.0.7
+
+cryptography
+duckduckgo-search

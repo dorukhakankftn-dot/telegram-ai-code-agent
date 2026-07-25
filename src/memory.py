@@ -12,7 +12,7 @@ class MemoryManager:
             "content": content,
             "timestamp": datetime.datetime.now().isoformat()
         }).execute()
-        return data
+        return data.data
 
     async def get_messages(self, project_id: str, limit: int = 10) -> list[dict]:
         data, count = await supabase_client.table("conversations")\
@@ -24,10 +24,16 @@ class MemoryManager:
         return data.data
 
     async def summarize_messages(self, project_id: str, messages: list[dict]) -> str:
+        # LLM'e gönderilecek mesaj formatı
         messages_for_llm = [{"role": msg["role"], "content": msg["content"]} for msg in messages]
         
-        summary_text = await llm_manager.generate_response(messages_for_llm)
+        # LLM'den özetleme isteği
+        # Burada LLM'in sadece metin yanıtı vermesi beklenir, tool call değil.
+        response_type, summary_text = await llm_manager.generate_response(messages_for_llm, project_id)
         
+        if response_type != "text_response":
+            return "Özetleme sırasında bir hata oluştu veya beklenmedik bir yanıt alındı."
+
         first_message_timestamp = messages[-1]["timestamp"] if messages else datetime.datetime.now().isoformat()
         last_message_timestamp = messages[0]["timestamp"] if messages else datetime.datetime.now().isoformat()
 
