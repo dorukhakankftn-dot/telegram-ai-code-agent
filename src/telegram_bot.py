@@ -39,14 +39,9 @@ class TelegramBot:
             return False
         return True
 
-    async def _check_active_project(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    async def _get_project_id(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> str | None:
         if not project_manager.active_project_id:
             await update.message.reply_text("Lütfen önce bir proje seçin veya oluşturun. /newproject [isim] veya /switch [proje]")
-            return False
-        return True
-
-    async def _get_project_id(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> str | None:
-        if not await self._check_active_project(update, context):
             return None
         return project_manager.active_project_id
 
@@ -62,9 +57,9 @@ class TelegramBot:
         project_name = " ".join(context.args)
         try:
             project = await project_manager.create_project(project_name, f"{project_name} için yeni proje")
-            await update.message.reply_text(f"\'{project["name"]}\' projesi oluşturuldu ve aktif hale getirildi.")
+            await update.message.reply_text(f"\'{project['name']}\' projesi oluşturuldu ve aktif hale getirildi.")
         except Exception as e:
-            await update.message.reply_text(f"Proje oluşturulurken bir hata oluştu: {e}")
+            await update.message.reply_text(f"Proje oluşturulurken bir hata oluştu: {str(e)}")
 
     async def list_projects(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -77,10 +72,10 @@ class TelegramBot:
             project_list_text = "Mevcut Projeler:\n"
             for p in projects:
                 status = "(Aktif)" if p["id"] == project_manager.active_project_id else ""
-                project_list_text += f"- {p["name"]} (ID: {p["id"]}) {status}\n"
+                project_list_text += f"- {p['name']} (ID: {p['id']}) {status}\n"
             await update.message.reply_text(project_list_text)
         except Exception as e:
-            await update.message.reply_text(f"Projeler listelenirken bir hata oluştu: {e}")
+            await update.message.reply_text(f"Projeler listelenirken bir hata oluştu: {str(e)}")
 
     async def switch_project(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -91,11 +86,11 @@ class TelegramBot:
         try:
             project = await project_manager.switch_project(project_identifier)
             if project:
-                await update.message.reply_text(f"Proje \'{project["name"]}\' olarak değiştirildi.")
+                await update.message.reply_text(f"Proje \'{project['name']}\' olarak değiştirildi.")
             else:
                 await update.message.reply_text(f"\'{project_identifier}\' adında veya ID'sinde bir proje bulunamadı.")
         except Exception as e:
-            await update.message.reply_text(f"Proje değiştirilirken bir hata oluştu: {e}")
+            await update.message.reply_text(f"Proje değiştirilirken bir hata oluştu: {str(e)}")
 
     async def set_secret(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -111,7 +106,7 @@ class TelegramBot:
             await project_manager.save_secret(project_id, key_name, value)
             await update.message.reply_text(f"\'{key_name}\' secret'ı aktif projeye kaydedildi.")
         except Exception as e:
-            await update.message.reply_text(f"Secret kaydedilirken bir hata oluştu: {e}")
+            await update.message.reply_text(f"Secret kaydedilirken bir hata oluştu: {str(e)}")
 
     async def list_secrets(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -129,14 +124,13 @@ class TelegramBot:
                 secret_list_text += f"- {s['key_name']}\n"
             await update.message.reply_text(secret_list_text)
         except Exception as e:
-            await update.message.reply_text(f"Secret'lar listelenirken bir hata oluştu: {e}")
+            await update.message.reply_text(f"Secret'lar listelenirken bir hata oluştu: {str(e)}")
 
     async def clear_history(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
         project_id = await self._get_project_id(update, context)
         if not project_id: return
-        # TODO: Konuşma geçmişini temizleme mantığı eklenecek (Supabase'den silme)
-        await update.message.reply_text("Konuşma geçmişi temizlendi (Bu özellik henüz tam olarak implement edilmedi).")
+        await update.message.reply_text("Konuşma geçmişi temizlendi (WIP).")
 
     async def add_task(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -150,7 +144,7 @@ class TelegramBot:
             task = await project_manager.add_task(project_id, description)
             await update.message.reply_text(f"Görev \'{task['description']}\' eklendi (ID: {task['id']}).")
         except Exception as e:
-            await update.message.reply_text(f"Görev eklenirken bir hata oluştu: {e}")
+            await update.message.reply_text(f"Görev eklenirken bir hata oluştu: {str(e)}")
 
     async def list_tasks(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -168,7 +162,7 @@ class TelegramBot:
                 task_list_text += f"{i+1}. {t['description']} (ID: {t['id']}){status}\n"
             await update.message.reply_text(task_list_text)
         except Exception as e:
-            await update.message.reply_text(f"Görevler listelenirken bir hata oluştu: {e}")
+            await update.message.reply_text(f"Görevler listelenirken bir hata oluştu: {str(e)}")
 
     async def complete_task(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -185,7 +179,7 @@ class TelegramBot:
             else:
                 await update.message.reply_text(f"\'{task_identifier}\' ID'sinde veya numarasında bir görev bulunamadı veya tamamlanamadı.")
         except Exception as e:
-            await update.message.reply_text(f"Görev tamamlanırken bir hata oluştu: {e}")
+            await update.message.reply_text(f"Görev tamamlanırken bir hata oluştu: {str(e)}")
 
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -217,9 +211,9 @@ class TelegramBot:
             tool_func = getattr(self.agent_tools, function_name)
             try:
                 result = await tool_func(**function_args)
-                return result
+                return str(result)
             except Exception as e:
-                return f"Tool \'{function_name}\' çalıştırılırken hata oluştu: {e}"
+                return f"Tool \'{function_name}\' çalıştırılırken hata oluştu: {str(e)}"
         else:
             return f"Bilinmeyen tool: {function_name}"
 
@@ -233,28 +227,27 @@ class TelegramBot:
 
         if found_secrets:
             await update.message.reply_text(
-                "Mesajınızda hassas veriler (API anahtarı, token vb.) tespit ettim. "
+                "Mesajınızda hassas veriler tespit ettim. "
                 "Güvenliğiniz için bu verileri secret olarak kaydetmenizi öneririm. "
                 "Hangi proje için kaydetmek istersiniz? (Örn: /secret GITHUB_TOKEN <değer>)"
             )
             await update.message.reply_text("Bu mesajı Telegram'dan silmenizi tavsiye ederim.")
-            # Found secrets are not passed to LLM directly
             await memory_manager.save_message(project_id, "user", masked_message)
         else:
             await memory_manager.save_message(project_id, "user", user_message)
 
-        # Önceki mesajları ve özeti al
-        messages = await memory_manager.get_messages(project_id, limit=20) # Son 20 mesajı al
+        # Önceki mesajları al
+        messages = await memory_manager.get_messages(project_id, limit=20)
         summary = await memory_manager.get_latest_summary(project_id)
 
         llm_messages = []
         if summary:
             llm_messages.append({"role": "system", "content": f"Konuşmanın özeti: {summary}"})
         
-        # Mesajları ters sırada aldığımız için düzeltiyoruz
         for msg in reversed(messages):
             llm_messages.append({"role": msg["role"], "content": msg["content"]})
 
+        # LLM'den yanıt al
         response_type, response_content = await llm_manager.generate_response(llm_messages, project_id)
 
         if response_type == "text_response":
@@ -262,21 +255,24 @@ class TelegramBot:
             await memory_manager.save_message(project_id, "assistant", response_content)
         elif response_type == "tool_call":
             tool_call = response_content
-            await update.message.reply_text(f"Tool çağrısı tespit edildi: {tool_call['name']} ile {tool_call['args']}")
+            await update.message.reply_text(f"🔧 Tool çalıştırılıyor: {tool_call['name']}...")
             tool_output = await self._execute_tool_call(project_id, tool_call)
-            await update.message.reply_text(f"Tool çıktısı: {tool_output}")
             
-            # Tool çıktısını LLM'e geri gönder
-            llm_messages.append({"role": "tool", "name": tool_call["name"], "content": tool_output})
-            final_response_type, final_response_content = await llm_manager.generate_response(llm_messages, project_id)
+            # Tool çıktısını kullanıcıya göster (opsiyonel, debug için iyi)
+            # await update.message.reply_text(f"Tool çıktısı: {tool_output}")
             
-            if final_response_type == "text_response":
-                await update.message.reply_text(final_response_content)
-                await memory_manager.save_message(project_id, "assistant", final_response_content)
+            # Tool sonucunu LLM'e geri gönder
+            llm_messages.append({"role": "assistant", "tool_calls": [{"id": tool_call["id"], "type": "function", "function": {"name": tool_call["name"], "arguments": json.dumps(tool_call["args"])}}]})
+            llm_messages.append({"role": "tool", "tool_call_id": tool_call["id"], "name": tool_call["name"], "content": tool_output})
+            
+            final_type, final_content = await llm_manager.generate_response(llm_messages, project_id)
+            if final_type == "text_response":
+                await update.message.reply_text(final_content)
+                await memory_manager.save_message(project_id, "assistant", final_content)
             else:
-                await update.message.reply_text("Tool çıktısı işlenirken beklenmedik bir yanıt alındı.")
+                await update.message.reply_text(f"Hata: {final_content}")
         else: # error
-            await update.message.reply_text(response_content)
+            await update.message.reply_text(f"❌ Hata: {response_content}")
 
         # Her 20 mesajda bir özetleme yap
         if len(messages) >= 20:
@@ -291,16 +287,15 @@ class TelegramBot:
         image_url = photo_file.file_path
         user_message_caption = update.message.caption or "Bu görseli analiz et."
 
-        await update.message.reply_text("Görselinizi analiz ediyorum...")
-        await memory_manager.save_message(project_id, "user", f"[GÖRSEL] {user_message_caption} (URL: {image_url})")
+        await update.message.reply_text("🖼️ Görsel analiz ediliyor...")
+        await memory_manager.save_message(project_id, "user", f"[GÖRSEL] {user_message_caption}")
 
         try:
             ai_response = await llm_manager.generate_vision_response(user_message_caption, image_url, project_id)
             await update.message.reply_text(ai_response)
             await memory_manager.save_message(project_id, "assistant", ai_response)
         except Exception as e:
-            await update.message.reply_text(f"Görsel analizi sırasında bir hata oluştu: {e}")
-            await memory_manager.save_message(project_id, "assistant", f"Görsel analizi sırasında hata: {e}")
+            await update.message.reply_text(f"❌ Görsel analizi sırasında hata: {str(e)}")
 
     def run(self):
         self.application.run_polling(allowed_updates=Update.ALL_TYPES)
