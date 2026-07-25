@@ -3,6 +3,7 @@ import subprocess
 import requests
 from github import Github
 from src.project_manager import project_manager
+from duckduckgo_search import DDGS
 
 class AgentTools:
     def __init__(self):
@@ -20,7 +21,7 @@ class AgentTools:
         g = await self._get_github_instance()
         user = g.get_user()
         repo = user.create_repo(repo_name, description=description)
-        return f"Repo '{repo.full_name}' başarıyla oluşturuldu: {repo.html_url}"
+        return f"Repo \'{repo.full_name}\' başarıyla oluşturuldu: {repo.html_url}"
 
     async def create_or_update_github_file(self, repo_name: str, file_path: str, content: str, commit_message: str) -> str:
         g = await self._get_github_instance()
@@ -28,10 +29,10 @@ class AgentTools:
         try:
             contents = repo.get_contents(file_path)
             repo.update_file(contents.path, commit_message, content, contents.sha)
-            return f"Dosya '{file_path}' güncellendi."
+            return f"Dosya \'{file_path}\' güncellendi."
         except Exception:
             repo.create_file(file_path, commit_message, content)
-            return f"Dosya '{file_path}' oluşturuldu."
+            return f"Dosya \'{file_path}\' oluşturuldu."
 
     async def read_github_file(self, repo_name: str, file_path: str) -> str:
         g = await self._get_github_instance()
@@ -42,10 +43,6 @@ class AgentTools:
     async def execute_code(self, code: str, lang: str = "python") -> str:
         if lang == "python":
             try:
-                # Güvenlik nedeniyle doğrudan eval/exec kullanmaktan kaçınıyoruz.
-                # Bunun yerine kodu bir dosyaya yazıp çalıştırmak daha güvenli olabilir.
-                # Ancak sandbox ortamında bu da riskli olabilir.
-                # Basit bir örnek olarak subprocess kullanıyoruz.
                 with open("temp_code.py", "w") as f:
                     f.write(code)
                 result = subprocess.run(["python3", "temp_code.py"], capture_output=True, text=True, check=True)
@@ -60,9 +57,15 @@ class AgentTools:
             return "Şu anda sadece Python kodu çalıştırabiliyorum."
 
     async def web_research(self, query: str) -> str:
-        # Basit bir web arama örneği, gerçek bir arama motoru entegrasyonu gerektirebilir.
-        # Örneğin, Google Custom Search API veya DuckDuckGo API kullanılabilir.
-        # Şimdilik placeholder bir yanıt dönüyoruz.
-        return f"'{query}' için web araştırması yapıldı. (Bu özellik henüz tam olarak implement edilmedi.)"
+        try:
+            results = DDGS().text(keywords=query, max_results=5)
+            if results:
+                formatted_results = []
+                for i, res in enumerate(results):
+                    formatted_results.append(f"[{i+1}] Başlık: {res['title']}\nURL: {res['href']}\nÖzet: {res['body']}")
+                return "\n\n".join(formatted_results)
+            return f"'{query}' için arama sonucu bulunamadı."
+        except Exception as e:
+            return f"Web araştırma sırasında bir hata oluştu: {e}"
 
 agent_tools = AgentTools()

@@ -5,6 +5,7 @@ from src.security import is_admin
 from src.llm_manager import llm_manager
 from src.memory import memory_manager
 from src.project_manager import project_manager
+from src.tools import agent_tools
 
 class TelegramBot:
     def __init__(self, token: str):
@@ -21,9 +22,13 @@ class TelegramBot:
         self.application.add_handler(CommandHandler("secrets", self.list_secrets))
         self.application.add_handler(CommandHandler("clear", self.clear_history))
         self.application.add_handler(CommandHandler("help", self.help_command))
+        self.application.add_handler(CommandHandler("task", self.add_task))
+        self.application.add_handler(CommandHandler("tasks", self.list_tasks))
+        self.application.add_handler(CommandHandler("done", self.complete_task))
 
         # Message Handler
         self.application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_message))
+        self.application.add_handler(MessageHandler(filters.PHOTO, self.handle_photo))
 
     async def _check_admin(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         if not is_admin(update.effective_chat.id):
@@ -48,7 +53,7 @@ class TelegramBot:
             return
         project_name = " ".join(context.args)
         project = await project_manager.create_project(project_name, f"{project_name} için yeni proje")
-        await update.message.reply_text(f"'{project['name']}' projesi oluşturuldu ve aktif hale getirildi.")
+        await update.message.reply_text(f"\'{project['name']}\' projesi oluşturuldu ve aktif hale getirildi.")
 
     async def list_projects(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -71,9 +76,9 @@ class TelegramBot:
         project_identifier = " ".join(context.args)
         project = await project_manager.switch_project(project_identifier)
         if project:
-            await update.message.reply_text(f"Proje '{project['name']}' olarak değiştirildi.")
+            await update.message.reply_text(f"Proje \'{project['name']}\' olarak değiştirildi.")
         else:
-            await update.message.reply_text(f"'{project_identifier}' adında veya ID'sinde bir proje bulunamadı.")
+            await update.message.reply_text(f"\'{project_identifier}\' adında veya ID'sinde bir proje bulunamadı.")
 
     async def set_secret(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -84,7 +89,7 @@ class TelegramBot:
         key_name = context.args[0]
         value = " ".join(context.args[1:])
         await project_manager.save_secret(project_manager.active_project_id, key_name, value)
-        await update.message.reply_text(f"'{key_name}' secret'ı aktif projeye kaydedildi.")
+        await update.message.reply_text(f"\'{key_name}\' secret'ı aktif projeye kaydedildi.")
 
     async def list_secrets(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -105,6 +110,43 @@ class TelegramBot:
         # TODO: Konuşma geçmişini temizleme mantığı eklenecek (Supabase'den silme)
         await update.message.reply_text("Konuşma geçmişi temizlendi (Bu özellik henüz tam olarak implement edilmedi).")
 
+    async def add_task(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._check_admin(update, context): return
+        if not await self._check_active_project(update, context): return
+        if not context.args:
+            await update.message.reply_text("Lütfen bir görev açıklaması belirtin. Örn: /task Yeni özelliği implement et")
+            return
+        description = " ".join(context.args)
+        task = await project_manager.add_task(project_manager.active_project_id, description)
+        await update.message.reply_text(f"Görev \'{task['description']}\' eklendi (ID: {task['id']}).")
+
+    async def list_tasks(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._check_admin(update, context): return
+        if not await self._check_active_project(update, context): return
+        tasks = await project_manager.list_tasks(project_manager.active_project_id)
+        if not tasks:
+            await update.message.reply_text("Aktif projede bekleyen veya bugüne ait görev bulunmuyor.")
+            return
+        
+        task_list_text = "Mevcut Görevler:\n"
+        for i, t in enumerate(tasks):
+            status = f" (Durum: {t['status']})" if t['status'] != 'pending' else ''
+            task_list_text += f"{i+1}. {t['description']} (ID: {t['id']}){status}\n"
+        await update.message.reply_text(task_list_text)
+
+    async def complete_task(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._check_admin(update, context): return
+        if not await self._check_active_project(update, context): return
+        if not context.args:
+            await update.message.reply_text("Lütfen tamamlanacak görevin ID'sini veya numarasını belirtin. Örn: /done 1 veya /done <task_id>")
+            return
+        task_identifier = context.args[0]
+        task = await project_manager.complete_task(project_manager.active_project_id, task_identifier)
+        if task:
+            await update.message.reply_text(f"Görev \'{task['description']}\' tamamlandı.")
+        else:
+            await update.message.reply_text(f"\'{task_identifier}\' ID'sinde veya numarasında bir görev bulunamadı veya tamamlanamadı.")
+
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
         help_text = (
@@ -116,6 +158,9 @@ class TelegramBot:
             "/secret [anahtar] [değer] - Aktif projeye secret kaydeder\n"
             "/secrets - Aktif projenin secret anahtarlarını listeler\n"
             "/clear - Aktif projenin konuşma geçmişini temizler (WIP)\n"
+            "/task [açıklama] - Yeni görev ekler\n"
+            "/tasks - Bugünkü ve bekleyen görevleri listeler\n"
+            "/done [task_id veya numara] - Görevi tamamlar\n"
             "/help - Bu yardım mesajını gösterir\n"
         )
         await update.message.reply_text(help_text)
@@ -151,3 +196,23 @@ class TelegramBot:
         # TODO: Daha akıllı bir özetleme tetikleme mekanizması eklenebilir
         if len(messages) >= 5: # Basit bir örnek
             await memory_manager.summarize_messages(project_id, messages)
+
+    async def handle_photo(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._check_admin(update, context): return
+        if not await self._check_active_project(update, context): return
+
+        photo_file = await update.message.photo[-1].get_file()
+        image_url = photo_file.file_path
+        user_message = update.message.caption or "Bu görseli analiz et."
+        project_id = project_manager.active_project_id
+
+        await memory_manager.save_message(project_id, "user", f"[GÖRSEL] {user_message} (URL: {image_url})")
+
+        # LLM'den görsel analizi iste
+        ai_response = await llm_manager.generate_vision_response(user_message, image_url)
+        await memory_manager.save_message(project_id, "assistant", ai_response)
+
+        await update.message.reply_text(ai_response)
+
+    def run(self):
+        self.application.run_polling(allowed_updates=Update.ALL_TYPES)
