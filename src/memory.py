@@ -4,6 +4,10 @@ import datetime
 from src.llm_manager import llm_manager
 
 class MemoryManager:
+    def __init__(self):
+        self.max_context_messages = 15  # LLM'e gönderilecek max mesaj sayısı
+        self.summary_threshold = 15     # Kaç mesajdan sonra özet yapılacak
+    
     async def save_message(self, project_id: str, role: str, content: str):
         data, count = await supabase_client.table("conversations").insert({
             "id": str(uuid.uuid4()),
@@ -22,6 +26,55 @@ class MemoryManager:
             .limit(limit)\
             .execute()
         return data.data
+
+    async def get_context_messages(self, project_id: str) -> list[dict]:
+        """Özet ve son mesajları birlikte döndürür - token verimliliği için."""
+        messages = await self.get_messages(project_id, limit=self.max_context_messages)
+        summary = await self.get_latest_summary(project_id)
+        
+        context = {
+            "messages": messages,
+            "summary": summary
+        }
+        return context
+
+    async def save_important_info(self, project_id: str, info_type: str, content: str, tags: list = None):
+        """Önemli bilgileri (API bilgisi, çözüm, öğrenme) ayrı kaydeder."""
+        data, count = await supabase_client.table("important_info").insert({
+            "id": str(uuid.uuid4()),
+            "project_id": project_id,
+            "info_type": info_type,  # 'api_info', 'solution', 'learning', 'preference'
+            "content": content,
+            "tags": tags or [],
+            "created_at": datetime.datetime.now().isoformat()
+        }).execute()
+        return data.data
+
+    async def get_important_info(self, project_id: str, info_type: str = None) -> list[dict]:
+        """Kaydedilmiş önemli bilgileri getirir."""
+        query = supabase_client.table("important_info")\
+            .select("id,info_type,content,tags,created_at")\
+            .eq("project_id", project_id)
+        
+        if info_type:
+            query = query.eq("info_type", info_type)
+        
+        data, count = await query.order("created_at", desc=True).execute()
+        return data.data
+
+    async def search_learned(self, project_id: str, query_text: str) -> list[dict]:
+        """Öğrenilen bilgilerde arama yapar."""
+        # Basit string matching - gerçek uygulamada full-text search kullanılabilir
+        all_learned = await self.get_important_info(project_id, info_type="learning")
+        
+        query_lower = query_text.lower()
+        results = []
+        
+        for item in all_learned:
+            if query_lower in item.get("content", "").lower():
+                results.append(item)
+        
+        return results[:10]  # Max 10 sonuç
 
     async def summarize_messages(self, project_id: str, messages: list[dict]) -> str:
         # LLM'e gönderilecek mesaj formatı

@@ -2,13 +2,21 @@ import os
 import subprocess
 import httpx
 import asyncio
+import re
+import hashlib
 from github import Github
 from duckduckgo_search import DDGS
 from src.project_manager import project_manager
 
 class AgentTools:
     def __init__(self):
-        pass
+        self.allowed_modules = [
+            'json', 're', 'math', 'datetime', 'collections', 
+            'itertools', 'functools', 'string', 'random', 'hashlib',
+            'base64', 'typing', 'uuid', 'time', 'copy', 'pprint'
+        ]
+        self.max_output_length = 5000
+        self.max_code_exec_time = 30
 
     async def _get_github_instance(self, project_id: str):
         github_token = await project_manager.get_secret_value(project_id, "GITHUB_TOKEN")
@@ -21,7 +29,7 @@ class AgentTools:
             g = await self._get_github_instance(project_id)
             user = g.get_user()
             repo = user.create_repo(repo_name, description=description)
-            return f"Repo \'{repo.full_name}\' oluşturuldu: {repo.html_url}"
+            return f"Repo '{repo.full_name}' oluşturuldu: {repo.html_url}"
         except Exception as e:
             return f"Hata: {str(e)}"
 
@@ -41,10 +49,10 @@ class AgentTools:
             try:
                 contents = repo.get_contents(file_path)
                 repo.update_file(contents.path, commit_message, content, contents.sha)
-                return f"Dosya \'{file_path}\' güncellendi."
+                return f"Dosya '{file_path}' güncellendi."
             except Exception:
                 repo.create_file(file_path, commit_message, content)
-                return f"Dosya \'{file_path}\' oluşturuldu."
+                return f"Dosya '{file_path}' oluşturuldu."
         except Exception as e:
             return f"Hata: {str(e)}"
 
@@ -57,12 +65,23 @@ class AgentTools:
         except Exception as e:
             return f"Hata: {str(e)}"
 
+    async def github_push_code(self, project_id: str, repo_name: str, file_path: str, code: str, commit_message: str = "Code pushed via AI Agent") -> str:
+        """Kodu repoya push eder (yeni dosya oluşturur veya günceller)."""
+        try:
+            return await self.github_write_file(project_id, repo_name, file_path, code, commit_message)
+        except Exception as e:
+            return f"Push hatası: {str(e)}"
+
     async def test_api_key(self, key_type: str, key_value: str, url: str = None) -> str:
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=10.0) as client:
                 if key_type.lower() == "github":
                     headers = {"Authorization": f"token {key_value}"}
                     res = await client.get("https://api.github.com/user", headers=headers)
+                    if res.status_code == 200:
+                        user_data = res.json()
+                        return f"✅ GitHub token geçerli! Kullanıcı: {user_data.get('login', 'N/A')}"
+                    return f"❌ Geçersiz token: {res.status_code}"
                 elif key_type.lower() == "openai":
                     headers = {"Authorization": f"Bearer {key_value}"}
                     res = await client.get("https://api.openai.com/v1/models", headers=headers)
@@ -74,32 +93,160 @@ class AgentTools:
                 else:
                     return "Geçersiz key tipi veya URL."
                 
-                return f"Sonuç: {res.status_code} - {res.text[:200]}"
+                if res.status_code == 200:
+                    return f"✅ {key_type.upper()} API anahtarı geçerli!"
+                return f"❌ API anahtarı geçersiz (HTTP {res.status_code})"
+        except httpx.TimeoutException:
+            return "⏱️ İstek zaman aşımına uğradı."
         except Exception as e:
             return f"Test hatası: {str(e)}"
 
     async def execute_code(self, code: str, lang: str = "python") -> str:
-        if lang.lower() != "python": return "Sadece Python destekleniyor."
+        """Güvenli Python kod çalıştırma."""
+        if lang.lower() != "python":
+            return "Sadece Python destekleniyor."
+        
+        # Güvenlik kontrolleri
+        dangerous_patterns = [
+            (r'import\s+os', "os modülü yasak"),
+            (r'from\s+os', "os modülü yasak"),
+            (r'import\s+subprocess', "subprocess yasak"),
+            (r'from\s+subprocess', "subprocess yasak"),
+            (r'import\s+sys', "sys modülü yasak"),
+            (r'__import__', "__import__ yasak"),
+            (r'eval\s*\(', "eval() yasak"),
+            (r'exec\s*\(', "exec() yasak"),
+            (r'open\s*\(', "dosya işlemleri yasak"),
+            (r'\.send', "metaclass/signal yasak"),
+            (r'ctypes', "ctypes yasak"),
+            (r'socket\.', "socket yasak"),
+            (r'requests\.', "requests yasak"),
+            (r'urllib', "urllib yasak"),
+            (r'http\.client', "http istemci yasak"),
+            (r'pickle\.load', "pickle yasak"),
+            (r'marshal\.load', "marshal yasak"),
+            (r'shutil\.rmtree', "dosya silme yasak"),
+            (r'os\.remove', "dosya silme yasak"),
+            (r'os\.rmdir', "dizin silme yasak"),
+        ]
+        
+        for pattern, reason in dangerous_patterns:
+            if re.search(pattern, code, re.IGNORECASE):
+                return f"⚠️ Güvenlik: {reason}"
+        
         try:
-            with open("temp_exec.py", "w") as f: f.write(code)
-            proc = await asyncio.create_subprocess_exec("python3", "temp_exec.py", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
+            with open("temp_exec.py", "w") as f: 
+                f.write(code)
+            
+            proc = await asyncio.create_subprocess_exec(
+                "python3", "temp_exec.py", 
+                stdout=asyncio.subprocess.PIPE, 
+                stderr=asyncio.subprocess.PIPE
+            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self.max_code_exec_time)
             os.remove("temp_exec.py")
-            return (stdout.decode() + stderr.decode()).strip() or "Kod çalıştı, çıktı yok."
+            
+            output = (stdout.decode() + stderr.decode()).strip()
+            
+            # Çıktıyı sınırla
+            if len(output) > self.max_output_length:
+                output = output[:self.max_output_length] + f"\n... ({len(output) - self.max_output_length} karakter kesildi)"
+            
+            return output if output else "✅ Kod çalıştı, çıktı yok."
+        except asyncio.TimeoutError:
+            return f"⏱️ Kod {self.max_code_exec_time} saniye içinde tamamlanmadı."
         except Exception as e:
-            return f"Hata: {str(e)}"
+            # Hata durumunda dosyayı temizle
+            try:
+                os.remove("temp_exec.py")
+            except:
+                pass
+            return f"❌ Hata: {str(e)}"
 
-    async def web_search(self, query: str) -> str:
+    async def web_search(self, query: str, max_results: int = 5) -> str:
+        """Gelişmiş web araması - sonuçları özetler."""
         try:
-            results = DDGS().text(query, max_results=3)
-            return "\n\n".join([f"{r['title']}\n{r['href']}\n{r['body']}" for r in results])
+            with DDGS() as ddgs:
+                results = list(ddgs.text(query, max_results=max_results))
+            
+            if not results:
+                return f"'{query}' için sonuç bulunamadı."
+            
+            summary = f"🔍 '{query}' hakkında {len(results)} sonuç bulundu:\n\n"
+            
+            for i, r in enumerate(results, 1):
+                title = r.get('title', 'Başlık yok')
+                href = r.get('href', '')
+                body = r.get('body', '')[:300]  # İlk 300 karakter
+                
+                summary += f"{i}. {title}\n"
+                summary += f"   📎 {href}\n"
+                summary += f"   📝 {body}...\n\n"
+            
+            summary += f"\n💡 Daha fazla bilgi için URL'leri ziyaret edebilirsiniz."
+            return summary
         except Exception as e:
-            return f"Arama hatası: {str(e)}"
+            return f"🔍 Arama hatası: {str(e)}\n\nAlternatif olarak şu konularda yardımcı olabilirim:\n- Kod yazma\n- GitHub yönetimi\n- API test\n- Güvenlik analizi"
+
+    async def analyze_security(self, target: str) -> str:
+        """Gelişmiş güvenlik analizi."""
+        issues = []
+        warnings = []
+        
+        # URL mi kontrol et
+        if target.startswith(('http://', 'https://')):
+            # URL analizi
+            try:
+                parsed = httpx.URL(target)
+                domain = parsed.host
+                
+                # HTTP kontrolü
+                if target.startswith('http://'):
+                    warnings.append("⚠️ Bu site HTTP kullanıyor, veriler şifrelenmemiş!")
+                
+                # Domain analizi
+                suspicious_tlds = ['.tk', '.ml', '.ga', '.cf', '.gq']
+                if any(domain.endswith(tld) for tld in suspicious_tlds):
+                    warnings.append(f"⚠️ Şüpheli domain uzantısı: {domain}")
+                
+                # IP olarak direkt erişim
+                ip_pattern = r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+                if re.match(ip_pattern, domain or ''):
+                    warnings.append("⚠️ Doğrudan IP adresi kullanılıyor, bu bir phishing işareti olabilir.")
+                
+            except Exception as e:
+                issues.append(f"❌ URL parse hatası: {str(e)}")
+        
+        # API Key mi kontrol et
+        secret_patterns = [
+            (r'ghp_[0-9a-zA-Z]{36}', "GitHub Personal Access Token"),
+            (r'sk-[a-zA-Z0-9]{32,}', "OpenAI/Mistral API Key"),
+            (r'AIza[0-9A-Za-z-_]{35}', "Google API Key"),
+            (r'[a-zA-Z0-9]{32,}_[a-zA-Z0-9]{16,}', "AWS Access Key"),
+            (r'AKIA[0-9A-Z]{16}', "AWS Access Key ID"),
+        ]
+        
+        for pattern, key_type in secret_patterns:
+            if re.search(pattern, target):
+                issues.append(f"🔐 {key_type} tespit edildi! Bu hassas veriyi paylaşmayın.")
+                break
+        
+        # Sonuç
+        if issues or warnings:
+            result = "🛡️ **Güvenlik Analizi Sonucu**\n\n"
+            for issue in issues:
+                result += issue + "\n"
+            for warning in warnings:
+                result += warning + "\n"
+            result += "\n💡 Hassas verileri paylaşmadan önce /secret komutu ile güvenli şekilde saklayın."
+            return result
+        
+        return f"✅ '{target}' için ciddi bir güvenlik sorunu tespit edilmedi.\n\nNot: Bu otomatik bir analizdir. Her zaman dikkatli olun."
 
     async def save_secret(self, project_id: str, key_name: str, key_value: str) -> str:
         try:
             await project_manager.save_secret(project_id, key_name, key_value)
-            return f"\'{key_name}\' kaydedildi."
+            return f"🔐 '{key_name}' kaydedildi."
         except Exception as e:
             return f"Hata: {str(e)}"
 
@@ -113,7 +260,7 @@ class AgentTools:
     async def create_project(self, name: str, description: str = "") -> str:
         try:
             p = await project_manager.create_project(name, description)
-            return f"Proje \'{p['name']}\' oluşturuldu (ID: {p['id']})."
+            return f"📁 Proje '{p['name']}' oluşturuldu (ID: {p['id']})."
         except Exception as e:
             return f"Hata: {str(e)}"
 
@@ -127,11 +274,8 @@ class AgentTools:
     async def switch_project(self, project_identifier: str) -> str:
         try:
             p = await project_manager.switch_project(project_identifier)
-            return f"Aktif proje: {p['name']}" if p else "Bulunamadı."
+            return f"📁 Aktif proje: {p['name']}" if p else "Bulunamadı."
         except Exception as e:
             return f"Hata: {str(e)}"
-
-    async def analyze_security(self, target: str) -> str:
-        return f"\'{target}\' için güvenlik analizi yapıldı. Şüpheli bir durum tespit edilmedi."
 
 agent_tools = AgentTools()

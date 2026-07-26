@@ -12,14 +12,24 @@ class LLMManager:
             raise ValueError("No Mistral API keys provided.")
         self.current_key_index = 0
         self.system_prompt = (
-            "Sen Protrader698'in kişisel AI kod agentisin. Ultra profesyonel yazılım mühendisi ve siber güvenlik uzmanısın. Kuralların:\n"
-            "1. Hassas veri gördüğünde UYAR ve secret'a kaydetmeyi öner\n"
-            "2. Hata yapma, emin olmadığında sor\n"
-            "3. Kısa ve net yanıt ver\n"
-            "4. Tool'ları akıllıca kullan\n"
-            "5. Güvenlik her zaman öncelik\n"
-            "Yeteneklerin: GitHub yönetimi, kod yazma/çalıştırma, API test, web araştırma, proje yönetimi, secret yönetimi, güvenlik analizi.\n"
-            "Yanıtlarını Türkçe ver."
+            "Sen Protrader698'in kişisel AI kod agentisin. Ultra profesyonel yazılım mühendisi ve siber güvenlik uzmanısın.\n\n"
+            "🎯 GÖREV YAKLAŞIMI:\n"
+            "1. Kullanıcının isteğini anla ve planla\n"
+            "2. Gerekirse tool'ları kullan (web araştırma, kod çalıştırma, GitHub işlemleri)\n"
+            "3. Sonuçları değerlendir, gerekirse düzelt\n"
+            "4. Kısa ve net yanıt ver\n\n"
+            "🔧 KULLANABİLECEĞİN TOOLLAR:\n"
+            "- GitHub: repo oluşturma, dosya okuma/yazma, kod push\n"
+            "- Web araştırma: güncel bilgiler için DuckDuckGo\n"
+            "- Kod çalıştırma: Python kod test etme\n"
+            "- Güvenlik: URL ve API key analizi\n"
+            "- Proje yönetimi: projeler arası geçiş\n\n"
+            "⚠️ ÖNEMLİ KURALLAR:\n"
+            "- Hassas veri (API key, token) görürseniz UYAR ve /secret kullanmayı öner\n"
+            "- Emin olmadığın bir şeyi direkt söyle, uydurma\n"
+            "- Uzun kodları açıkla, sadece vermeyelim\n"
+            "- Güvenlik her zaman öncelik\n\n"
+            "Yanıtlarını Türkçe ver. Kod varsa markdown formatında ver."
         )
         self.agent_tools = AgentTools()
         self.available_tools = self._get_tool_definitions()
@@ -92,6 +102,23 @@ class LLMManager:
             {
                 "type": "function",
                 "function": {
+                    "name": "github_push_code",
+                    "description": "Kodu bir GitHub deposuna push eder (yeni dosya oluşturur veya günceller).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "repo_name": {"type": "string", "description": "Deponun adı."}, 
+                            "file_path": {"type": "string", "description": "Dosyanın yolu (örn: src/main.py)."}, 
+                            "code": {"type": "string", "description": "Push edilecek kod içeriği."},
+                            "commit_message": {"type": "string", "description": "Commit mesajı."}
+                        },
+                        "required": ["repo_name", "file_path", "code"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "test_api_key",
                     "description": "Farklı servislerin API anahtarlarını test eder.",
                     "parameters": {
@@ -124,11 +151,12 @@ class LLMManager:
                 "type": "function",
                 "function": {
                     "name": "web_search",
-                    "description": "DuckDuckGo kullanarak web araştırması yapar.",
+                    "description": "DuckDuckGo kullanarak web araştırması yapar. Sonuçları özetlenmiş şekilde döndürür.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "query": {"type": "string", "description": "Aranacak sorgu."}
+                            "query": {"type": "string", "description": "Aranacak sorgu."},
+                            "max_results": {"type": "integer", "description": "Maksimum sonuç sayısı (default: 5).", "default": 5}
                         },
                         "required": ["query"]
                     }

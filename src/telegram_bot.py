@@ -8,12 +8,66 @@ from src.project_manager import project_manager
 from src.tools import AgentTools
 import json
 import asyncio
+import re
+
+# Telegram mesaj limiti
+TELEGRAM_MAX_LENGTH = 4096
+
+def split_long_message(text: str) -> list[str]:
+    """Telegram 4096 karakter limitini aşan mesajları böler."""
+    if len(text) <= TELEGRAM_MAX_LENGTH:
+        return [text]
+    
+    parts = []
+    lines = text.split('\n')
+    current_part = ""
+    
+    for line in lines:
+        # Eğer tek satır bile limiti aşıyorsa, kelime kelime böl
+        if len(line) > TELEGRAM_MAX_LENGTH:
+            if current_part:
+                parts.append(current_part)
+                current_part = ""
+            
+            # Uzun satırı kelime kelime ekle
+            words = line.split(' ')
+            temp_line = ""
+            for word in words:
+                if len(temp_line) + len(word) + 1 <= TELEGRAM_MAX_LENGTH:
+                    temp_line += (" " if temp_line else "") + word
+                else:
+                    if temp_line:
+                        parts.append(temp_line)
+                    temp_line = word
+            if temp_line:
+                current_part = temp_line
+        elif len(current_part) + len(line) + 1 <= TELEGRAM_MAX_LENGTH:
+            current_part += ("\n" if current_part else "") + line
+        else:
+            parts.append(current_part)
+            current_part = line
+    
+    if current_part:
+        parts.append(current_part)
+    
+    return parts
 
 class TelegramBot:
     def __init__(self, token: str):
         self.application = Application.builder().token(token).build()
         self.agent_tools = AgentTools()
         self._add_handlers()
+    
+    async def _send_long_message(self, update: Update, text: str):
+        """Uzun mesajları parçalara bölerek gönderir."""
+        parts = split_long_message(text)
+        for i, part in enumerate(parts):
+            if len(parts) > 1:
+                part = f"[{i+1}/{len(parts)}]\n\n{part}"
+            try:
+                await update.message.reply_text(part)
+            except Exception as e:
+                print(f"Mesaj gönderme hatası: {e}")
 
     def _add_handlers(self):
         # Command Handlers
@@ -28,6 +82,9 @@ class TelegramBot:
         self.application.add_handler(CommandHandler("task", self.add_task))
         self.application.add_handler(CommandHandler("tasks", self.list_tasks))
         self.application.add_handler(CommandHandler("done", self.complete_task))
+        self.application.add_handler(CommandHandler("learn", self.learn_command))
+        self.application.add_handler(CommandHandler("learned", self.list_learned))
+        self.application.add_handler(CommandHandler("remember", self.remember_info))
 
         # Message Handlers
         self.application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_text_message))
@@ -184,20 +241,113 @@ class TelegramBot:
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
         help_text = (
-            "Mevcut Komutlar:\n"
+            "🤖 AI Code Agent Komutları:\n\n"
+            "📁 Proje Yönetimi:\n"
             "/start - Botu başlatır\n"
             "/newproject [isim] - Yeni proje oluşturur\n"
             "/projects - Mevcut projeleri listeler\n"
-            "/switch [proje_adı_veya_id] - Aktif projeyi değiştirir\n"
-            "/secret [anahtar] [değer] - Aktif projeye secret kaydeder\n"
-            "/secrets - Aktif projenin secret anahtarlarını listeler\n"
-            "/clear - Aktif projenin konuşma geçmişini temizler (WIP)\n"
+            "/switch [proje] - Aktif projeyi değiştirir\n\n"
+            "🔐 Gizlilik:\n"
+            "/secret [anahtar] [değer] - Secret kaydeder\n"
+            "/secrets - Secret anahtarlarını listeler\n\n"
+            "📝 Görevler:\n"
             "/task [açıklama] - Yeni görev ekler\n"
-            "/tasks - Bugünkü ve bekleyen görevleri listeler\n"
-            "/done [task_id veya numara] - Görevi tamamlar\n"
-            "/help - Bu yardım mesajını gösterir\n"
+            "/tasks - Görevleri listeler\n"
+            "/done [id] - Görevi tamamlar\n\n"
+            "🧠 Öğrenme:\n"
+            "/learn [bilgi] - Yeni bir şey öğren\n"
+            "/learned - Öğrenilenleri listele\n"
+            "/remember [arama] - Öğrenilenlerde ara\n\n"
+            "🗑️ Diğer:\n"
+            "/clear - Geçmişi temizler\n"
+            "/help - Bu yardım mesajı\n\n"
+            "💡 Ayrıca normal mesaj olarak sorunuzu sorabilirsiniz!"
         )
         await update.message.reply_text(help_text)
+
+    async def learn_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Kullanıcının öğrendiği bir bilgiyi kaydeder."""
+        if not await self._check_admin(update, context): return
+        project_id = await self._get_project_id(update, context)
+        if not project_id: return
+        
+        if not context.args:
+            await update.message.reply_text(
+                "📝 Öğrenmek istediğiniz bilgiyi girin.\n"
+                "Örn: /learn Flask'da JWT authentication nasıl yapılır"
+            )
+            return
+        
+        learning_content = " ".join(context.args)
+        
+        # Öğrenme bilgisini kaydet
+        await memory_manager.save_important_info(
+            project_id=project_id,
+            info_type="learning",
+            content=learning_content,
+            tags=["manual_learn"]
+        )
+        
+        await update.message.reply_text(
+            f"✅ Kaydedildi!\n\n"
+            f"Öğrendiğim: \"{learning_content}\"\n\n"
+            f"Bu bilgiyi gelecekte hatırlayacağım."
+        )
+
+    async def list_learned(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Öğrenilen tüm bilgileri listeler."""
+        if not await self._check_admin(update, context): return
+        project_id = await self._get_project_id(update, context)
+        if not project_id: return
+        
+        learned = await memory_manager.get_important_info(project_id, info_type="learning")
+        
+        if not learned:
+            await update.message.reply_text(
+                "📭 Henüz öğrenilen bir bilgi yok.\n"
+                "/learn [bilgi] ile yeni şeyler öğretebilirsiniz."
+            )
+            return
+        
+        text = f"📚 Öğrenilen Bilgiler ({len(learned)} adet):\n\n"
+        for i, item in enumerate(learned[:10], 1):  # Max 10 göster
+            text += f"{i}. {item['content']}\n"
+            if item.get('tags'):
+                text += f"   🏷️ {', '.join(item['tags'])}\n"
+            text += "\n"
+        
+        if len(learned) > 10:
+            text += f"...ve {len(learned) - 10} bilgi daha."
+        
+        await self._send_long_message(update, text)
+
+    async def remember_info(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Öğrenilen bilgilerde arama yapar."""
+        if not await self._check_admin(update, context): return
+        project_id = await self._get_project_id(update, context)
+        if not project_id: return
+        
+        if not context.args:
+            await update.message.reply_text(
+                "🔍 Aramak istediğiniz kelimeyi girin.\n"
+                "Örn: /remember JWT"
+            )
+            return
+        
+        query = " ".join(context.args)
+        results = await memory_manager.search_learned(project_id, query)
+        
+        if not results:
+            await update.message.reply_text(
+                f"🔍 \"{query}\" ile ilgili öğrenilmiş bilgi bulunamadı."
+            )
+            return
+        
+        text = f"🔍 \"{query}\" ile ilgili bulunanlar:\n\n"
+        for i, item in enumerate(results, 1):
+            text += f"{i}. {item['content']}\n\n"
+        
+        await self._send_long_message(update, text)
 
     async def _execute_tool_call(self, project_id: str, tool_call: dict) -> str:
         function_name = tool_call["name"]
@@ -213,9 +363,9 @@ class TelegramBot:
                 result = await tool_func(**function_args)
                 return str(result)
             except Exception as e:
-                return f"Tool \'{function_name}\' çalıştırılırken hata oluştu: {str(e)}"
+                return f"⚠️ Tool '{function_name}' çalıştırılırken hata: {str(e)}"
         else:
-            return f"Bilinmeyen tool: {function_name}"
+            return f"❌ Bilinmeyen tool: {function_name}"
 
     async def handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._check_admin(update, context): return
@@ -251,7 +401,7 @@ class TelegramBot:
         response_type, response_content = await llm_manager.generate_response(llm_messages, project_id)
 
         if response_type == "text_response":
-            await update.message.reply_text(response_content)
+            await self._send_long_message(update, response_content)
             await memory_manager.save_message(project_id, "assistant", response_content)
         elif response_type == "tool_call":
             tool_call = response_content
@@ -267,10 +417,10 @@ class TelegramBot:
             
             final_type, final_content = await llm_manager.generate_response(llm_messages, project_id)
             if final_type == "text_response":
-                await update.message.reply_text(final_content)
+                await self._send_long_message(update, final_content)
                 await memory_manager.save_message(project_id, "assistant", final_content)
             else:
-                await update.message.reply_text(f"Hata: {final_content}")
+                await self._send_long_message(update, f"Hata: {final_content}")
         else: # error
             await update.message.reply_text(f"❌ Hata: {response_content}")
 
