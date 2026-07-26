@@ -257,7 +257,8 @@ class LLMManager:
                     model=model,
                     messages=full_messages,
                     tools=self.available_tools,
-                    tool_choice="auto"
+                    tool_choice="auto",
+                    temperature=0.0  # En tutarlı ve mantıklı yanıtlar için
                 )
                 
                 message = response.choices[0].message
