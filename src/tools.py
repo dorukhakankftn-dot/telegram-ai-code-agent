@@ -21,7 +21,12 @@ class AgentTools:
     async def _get_github_instance(self, project_id: str):
         github_token = await project_manager.get_secret_value(project_id, "GITHUB_TOKEN")
         if not github_token:
-            raise ValueError("GitHub token bulunamadı. Lütfen kaydedin: /secret GITHUB_TOKEN <token>")
+            raise ValueError(
+                "❌ GitHub token bulunamadı!\n\n"
+                "Çözüm: Önce bir proje oluştur, sonra:\n"
+                "/secret GITHUB_TOKEN <token>\n\n"
+                "Token'ı GitHub'dan al: Settings > Developer settings > Personal access tokens"
+            )
         return Github(github_token)
 
     async def github_create_repo(self, project_id: str, repo_name: str, description: str = "") -> str:
@@ -29,9 +34,12 @@ class AgentTools:
             g = await self._get_github_instance(project_id)
             user = g.get_user()
             repo = user.create_repo(repo_name, description=description)
-            return f"Repo '{repo.full_name}' oluşturuldu: {repo.html_url}"
+            return f"✅ Repo oluşturuldu: {repo.html_url}"
         except Exception as e:
-            return f"Hata: {str(e)}"
+            error = str(e)
+            if "Bad credentials" in error:
+                return "❌ GitHub token geçersiz veya süresi dolmuş. Yeni token al."
+            return f"❌ Hata: {error}"
 
     async def github_read_file(self, project_id: str, repo_name: str, file_path: str) -> str:
         try:
@@ -40,7 +48,10 @@ class AgentTools:
             contents = repo.get_contents(file_path)
             return contents.decoded_content.decode("utf-8")
         except Exception as e:
-            return f"Hata: {str(e)}"
+            error = str(e)
+            if "Not Found" in error:
+                return f"❌ Repo '{repo_name}' veya dosya '{file_path}' bulunamadı."
+            return f"❌ Hata: {error}"
 
     async def github_write_file(self, project_id: str, repo_name: str, file_path: str, content: str, commit_message: str = "Update via AI") -> str:
         try:
@@ -49,28 +60,39 @@ class AgentTools:
             try:
                 contents = repo.get_contents(file_path)
                 repo.update_file(contents.path, commit_message, content, contents.sha)
-                return f"Dosya '{file_path}' güncellendi."
+                return f"✅ '{file_path}' güncellendi"
             except Exception:
                 repo.create_file(file_path, commit_message, content)
-                return f"Dosya '{file_path}' oluşturuldu."
+                return f"✅ '{file_path}' oluşturuldu"
         except Exception as e:
-            return f"Hata: {str(e)}"
+            error = str(e)
+            if "Bad credentials" in error:
+                return "❌ GitHub token geçersiz"
+            return f"❌ Hata: {error}"
 
     async def github_list_repos(self, project_id: str) -> str:
         try:
             g = await self._get_github_instance(project_id)
             user = g.get_user()
             repos = [repo.full_name for repo in user.get_repos()]
-            return "\n".join(repos) if repos else "Repo bulunamadı."
+            if not repos:
+                return "📭 Henüz repo yok"
+            return "📦 Repolarınız:\n" + "\n".join(repos)
         except Exception as e:
-            return f"Hata: {str(e)}"
+            error = str(e)
+            if "Bad credentials" in error:
+                return "❌ GitHub token geçersiz veya süresi dolmuş"
+            return f"❌ Hata: {error}"
 
     async def github_push_code(self, project_id: str, repo_name: str, file_path: str, code: str, commit_message: str = "Code pushed via AI Agent") -> str:
-        """Kodu repoya push eder (yeni dosya oluşturur veya günceller)."""
+        """Kodu repoya push eder."""
         try:
             return await self.github_write_file(project_id, repo_name, file_path, code, commit_message)
         except Exception as e:
-            return f"Push hatası: {str(e)}"
+            error = str(e)
+            if "token" in error.lower() or "credential" in error.lower():
+                return "❌ GitHub token sorunu. Token'ı kontrol et."
+            return f"❌ Push hatası: {error}"
 
     async def test_api_key(self, key_type: str, key_value: str, url: str = None) -> str:
         try:
