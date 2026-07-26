@@ -357,6 +357,11 @@ class TelegramBot:
         if function_name.startswith("github_") or function_name in ["save_secret", "get_secret", "create_project", "switch_project"]:
             function_args["project_id"] = project_id
 
+        # verify_code_features ve verify_dependencies için kod parametresi düzeltmesi
+        if function_name in ["verify_code_features", "verify_dependencies"]:
+            # Bu tool'lar doğrudan kod alır, project_id'ye ihtiyaç duymaz
+            pass
+
         if hasattr(self.agent_tools, function_name):
             tool_func = getattr(self.agent_tools, function_name)
             try:

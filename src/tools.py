@@ -243,6 +243,111 @@ class AgentTools:
         
         return f"✅ '{target}' için ciddi bir güvenlik sorunu tespit edilmedi.\n\nNot: Bu otomatik bir analizdir. Her zaman dikkatli olun."
 
+    async def verify_code_features(self, code: str) -> str:
+        """Koddaki özellikleri doğrular - hallucination önlemek için."""
+        features_found = []
+        features_missing = []
+        
+        code_lower = code.lower()
+        
+        # Yaygın özellik kontrolü
+        feature_checks = {
+            'RSI': r'\brsi\b',
+            'MACD': r'\bmacd\b',
+            'SMA/Moving Average': r'(sma|moving.average|ema|ma\()',
+            'Stop Loss': r'(stop.loss|sl|stoploss)',
+            'Take Profit': r'(take.profit|tp|takeprofit)',
+            'Volume': r'\bvolume\b',
+            'Bollinger Bands': r'(bollinger|bb)',
+            'API Key .env': r'(os\.getenv|\.env|load_dotenv)',
+            'Error Handling': r'(try:|except:|catch)',
+            'Logging': r'(logger|logging|print)',
+            'Risk Management': r'(risk|max_position|position_size)',
+            'Test': r'(test|assert)',
+        }
+        
+        for feature_name, pattern in feature_checks.items():
+            if re.search(pattern, code_lower):
+                features_found.append(feature_name)
+            else:
+                features_missing.append(feature_name)
+        
+        result = "🔍 **KOD ANALİZİ**\n\n"
+        result += f"✅ **BULUNAN ÖZELLİKLER ({len(features_found)}):**\n"
+        for f in features_found:
+            result += f"   • {f}\n"
+        
+        result += f"\n❌ **EKSİK ÖZELLİKLER ({len(features_missing)}):**\n"
+        for f in features_missing:
+            result += f"   • {f}\n"
+        
+        result += f"\n📊 Toplam: {len(features_found)}/{len(feature_checks)} özellik mevcut"
+        
+        return result
+    
+    async def verify_dependencies(self, code: str) -> str:
+        """Koddaki import'ları ve bağımlılıkları kontrol eder."""
+        imports = re.findall(r'^(?:from|import)\s+(\w+)', code, re.MULTILINE)
+        
+        if not imports:
+            return "ℹ️ Hiç import bulunamadı."
+        
+        result = f"📦 **BULUNAN IMPORTS ({len(imports)}):**\n"
+        for imp in sorted(set(imports)):
+            result += f"   • {imp}\n"
+        
+        return result
+        
+        # URL mi kontrol et
+        if target.startswith(('http://', 'https://')):
+            # URL analizi
+            try:
+                parsed = httpx.URL(target)
+                domain = parsed.host
+                
+                # HTTP kontrolü
+                if target.startswith('http://'):
+                    warnings.append("⚠️ Bu site HTTP kullanıyor, veriler şifrelenmemiş!")
+                
+                # Domain analizi
+                suspicious_tlds = ['.tk', '.ml', '.ga', '.cf', '.gq']
+                if any(domain.endswith(tld) for tld in suspicious_tlds):
+                    warnings.append(f"⚠️ Şüpheli domain uzantısı: {domain}")
+                
+                # IP olarak direkt erişim
+                ip_pattern = r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+                if re.match(ip_pattern, domain or ''):
+                    warnings.append("⚠️ Doğrudan IP adresi kullanılıyor, bu bir phishing işareti olabilir.")
+                
+            except Exception as e:
+                issues.append(f"❌ URL parse hatası: {str(e)}")
+        
+        # API Key mi kontrol et
+        secret_patterns = [
+            (r'ghp_[0-9a-zA-Z]{36}', "GitHub Personal Access Token"),
+            (r'sk-[a-zA-Z0-9]{32,}', "OpenAI/Mistral API Key"),
+            (r'AIza[0-9A-Za-z-_]{35}', "Google API Key"),
+            (r'[a-zA-Z0-9]{32,}_[a-zA-Z0-9]{16,}', "AWS Access Key"),
+            (r'AKIA[0-9A-Z]{16}', "AWS Access Key ID"),
+        ]
+        
+        for pattern, key_type in secret_patterns:
+            if re.search(pattern, target):
+                issues.append(f"🔐 {key_type} tespit edildi! Bu hassas veriyi paylaşmayın.")
+                break
+        
+        # Sonuç
+        if issues or warnings:
+            result = "🛡️ **Güvenlik Analizi Sonucu**\n\n"
+            for issue in issues:
+                result += issue + "\n"
+            for warning in warnings:
+                result += warning + "\n"
+            result += "\n💡 Hassas verileri paylaşmadan önce /secret komutu ile güvenli şekilde saklayın."
+            return result
+        
+        return f"✅ '{target}' için ciddi bir güvenlik sorunu tespit edilmedi.\n\nNot: Bu otomatik bir analizdir. Her zaman dikkatli olun."
+
     async def save_secret(self, project_id: str, key_name: str, key_value: str) -> str:
         try:
             await project_manager.save_secret(project_id, key_name, key_value)
